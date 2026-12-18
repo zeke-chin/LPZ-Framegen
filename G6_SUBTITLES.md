@@ -81,7 +81,7 @@ G6_SUBS_DIR=../gta6-subs-ps5 ../gta6-subs-ps5/server/.venv/bin/python -Bu tests/
 | --- | --- | --- |
 | 插帧不启动，日志 `pad: area 0xa2c8ec0 em uso por outro patch` | VI-Patch 的 `Unlock hidden settings` 把菜单文字写在 RVA `0x9ec97c0` 起，落在 LPZ 2.0 的 pad 区 `0x9ec8ec0..0x9eca7c0` 内 | 测试时停用 VI-Patch；兼容方案待定 |
 | `G6: reserve 0 MiB`，运行期也不开字幕 | LPZ 的 `app_info_t` 中 `title_id` 偏移多 4 字节，读到 `38500`，与 `PPSA38500` 比对失败 | `bfc90bd`：在整块记录中查找完整 ID；不预留时逐项打印原因 |
-| `gfx_refl=1` 后字幕端判定版本不符 | LPZ 的 `REFL_FIX` 改写 `0x3f73f11`，即 `GTAVI_RVA_SIG2` | 测试时 `gfx_refl=0`；签名位置或核验时机待改 |
+| `gfx_refl=1` 后字幕端判定版本不符 | LPZ 的 `REFL_FIX` 改写 `0x3f73f11`，即 `GTAVI_RVA_SIG2`。推荐预设默认开启，运行期预算判断也会失败 | 版本核验同时接受改写后的字节 |
 | 字幕会话中插帧日志停在 `t=0`，上报端发出 HELLO 和音频后不再发 DISPLAY，游戏关闭后引擎进程不退出 | SDK 内核读写不是线程安全的，LPZ 控制线程与上报线程同时使用 | `59fe941`：嵌入版所有 `kernel_*` 调用经 `--wrap` 走同一把递归锁。待真机复测 |
 | 下一局自动换成 MihawkGen | XRS 未满 15 s 游戏即被结束，崩溃保护把 `modo` 改为 `mihawkguard` | 复测前把 `config.txt` 改回 `modo=baixalat` |
 | 卡住的引擎进程仍占着上报端单实例端口，新会话上报端静默退出 | 同上一行的死锁 | 重启 PS5；不要强杀可能停在内核读写中的进程 |
