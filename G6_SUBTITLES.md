@@ -87,3 +87,4 @@ G6_SUBS_DIR=../gta6-subs-ps5 ../gta6-subs-ps5/server/.venv/bin/python -Bu tests/
 | 卡住的引擎进程仍占着上报端单实例端口，新会话上报端静默退出 | 同上一行的死锁 | 重启 PS5；不要强杀可能停在内核读写中的进程 |
 | 换版本后立刻开游戏，这一局没有 LPZ | 启动器自更新时若游戏已开，会等这局结束 | 等到 “LPZ ready” 通知后再开游戏 |
 | 加锁后两次开局在 XRS 加载阶段闪退，LPZ 日志为空 | 原因未知；疑似加载中就有路人台词，字幕在 XRS 就绪前进入 GPU | 加载遮罩（`g_veil`）撤掉前不调用 `g6_tick`；G6 关键步骤和上报端日志每行 `fsync` |
+| SDR 下第一句带文字的路人字幕一到，整机黑屏重启 | 落盘日志停在空图层 POST #1 和 SHOWN #1 之后，第二组的 POST 日志没写出来，即崩在 `kernel_proc_copyin` 把 64 KiB 以上的像素直接写进 LPZ 的 GPU 分配时。LPZ 自身从不让 CPU 直写这块内存 | 像素和任务表改走 LPZ 的中转区 `upload()`，每轮最多 960 KiB；只有 POST、CLOCK、DONE 这几个 4 字节控制字仍直接读写，真机已验证可用 |

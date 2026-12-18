@@ -67,6 +67,17 @@ static int g6_write(pid_t pid, unsigned off, const void *src, unsigned len) {
     if (!g6_base || off < G6_POST || off > G6_CLEAN || len > G6_CLEAN - off || fg_stopped(pid)) return -1;
     return kernel_proc_copyin(pid, src, g6_base + off, len);
 }
+// Bulk data (tile pixels, job tables) goes through LPZ's staging area like every other LPZ upload: the CPU never
+// writes the GPU allocation directly. On 12-18 the console rebooted on the first direct 64 KiB+ pixel copyin into
+// it (the 4-byte control words at G6_POST..G6_DONE had worked), before the POST that would have used them.
+#define G6_XFER 0xF0000u   // mihawk/sub.h MH_STG_XFER: one staging transfer
+#ifdef MH_STG_XFER
+_Static_assert(G6_XFER == MH_STG_XFER, "staging transfer size");
+#endif
+static int g6_upload(pid_t pid, unsigned off, const void *src, unsigned len, FILE *f) {
+    if (!g6_base || off < G6_TABLE || off > G6_CLEAN || len > G6_CLEAN - off) return -1;
+    return upload(pid, g6_base + off, src, len, f, NULL);
+}
 static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
     unsigned id = 0;
     const g6_picture *pic = g6_take(&id);
@@ -157,13 +168,16 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
 #endif
     if (us - g6_tx.started > 550000) goto late;
     if (g6_tx.step < bytes) {
+        if (!g6_tx.step && (g6_posts < 20 || g6_posts % 200 == 0))
+            g6_note(f, "G6: upload set %u: %u tiles, %u bytes, pixel bank %u, table bank %u\n", g6_posts + 1, count, bytes,
+                    b, g6_tx.bank);
         unsigned off = g6_tx.step;
         unsigned n = bytes - off;
-        if (n > 256 * 1024) n = 256 * 1024;
+        if (n > G6_XFER) n = G6_XFER;   // one staging transfer per control tick
         unsigned colours = count * OVL_TILE_BYTES;
         if (off < colours && n > colours - off) n = colours - off;
         if (off >= colours) off += (G6_CAPACITY - count) * OVL_TILE_BYTES;
-        if (g6_write(pid, g6_pixels(b) + off, (const uint8_t *)pic->pixels + off, n)) goto fail;
+        if (g6_upload(pid, g6_pixels(b) + off, (const uint8_t *)pic->pixels + off, n, f)) goto fail;
         g6_tx.step += n;
         if (g6_tx.step < bytes) return;
     }
@@ -178,7 +192,7 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
 #else
     g6_jobs(jobs, &pic->h, b, g_hdr);
 #endif
-    if (njobs && g6_write(pid, g6_table(g6_tx.bank), jobs, njobs * sizeof *jobs)) goto fail;
+    if (njobs && g6_upload(pid, g6_table(g6_tx.bank), jobs, njobs * sizeof *jobs, f)) goto fail;
     g6_tx.token = g6_next_token(&g6_tx, njobs, done);
 #ifdef G6_EMBEDDED
     g6_tx.staged = 1;
