@@ -21,9 +21,14 @@ for unit in "$p"/report/{net,game,util,radio,waves,audio}.c "$p"/common/{layer,o
 done
 report=("$p/report/main.c" /src/g6/producer.c "${objects[@]}")
 "$cc" "${flags[@]}" "${report[@]}" -o g6-report-lpz.elf "${libs[@]}"
+# every kernel_* entry point the engine calls goes through one lock (krw_lock.c): the SDK primitive is not thread safe
+krw_wrap=()
+for fn in proc_copyin proc_copyout copyin copyout proc_getlong proc_getint mprotect get_vmem_protection get_proc \
+    get_fw_version dynlib_handle dynlib_dlsym dynlib_resolve dynlib_mapbase_addr get_ucred_authid set_ucred_authid \
+    get_ucred_caps set_ucred_caps; do krw_wrap+=("-Wl,--wrap=kernel_$fn"); done
 for mode in split embedded; do
     extra=()
-    if [[ $mode == embedded ]]; then extra=(-DG6_EMBEDDED "${report[@]}"); fi
+    if [[ $mode == embedded ]]; then extra=(-DG6_EMBEDDED "${report[@]}" /src/g6/krw_lock.c "${krw_wrap[@]}"); fi
     "$cc" "${flags[@]}" -DAUTO -DNO_LSFG -DMODE=2 /src/mihawk/{main,weights}.c /src/g6/client.c \
         "${extra[@]}" -o "engine-$mode.elf" "${libs[@]}"
     "$cc" "${flags[@]}" -DBOOT3_ELF=/out/boot3.elf -DMIHAWK_ELF="/out/engine-$mode.elf" \
