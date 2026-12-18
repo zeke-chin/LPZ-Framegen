@@ -16,19 +16,15 @@ objects=()
 for unit in "$p"/report/{net,game,util,radio,waves,audio}.c "$p"/common/{layer,ovl_layer}.c \
     "$p"/third_party/hearbridge/{avcap2,creds}.c; do
     obj="$(basename "$unit" .c).o"
-    "$cc" "${flags[@]}" -Wall -Wextra -c "$unit" -o "$obj"
+    "$cc" "${flags[@]}" -include /src/g6/krw.h -Wall -Wextra -c "$unit" -o "$obj"
     objects+=("$obj")
 done
+"$cc" "${flags[@]}" -Wall -Wextra -c /src/g6/krw_lock.c -o krw_lock.o   # the real kernel_* calls: no krw.h here
 report=("$p/report/main.c" /src/g6/producer.c "${objects[@]}")
-"$cc" "${flags[@]}" "${report[@]}" -o g6-report-lpz.elf "${libs[@]}"
-# every kernel_* entry point the engine calls goes through one lock (krw_lock.c): the SDK primitive is not thread safe
-krw_wrap=()
-for fn in proc_copyin proc_copyout copyin copyout proc_getlong proc_getint mprotect get_vmem_protection get_proc \
-    get_fw_version dynlib_handle dynlib_dlsym dynlib_resolve dynlib_mapbase_addr get_ucred_authid set_ucred_authid \
-    get_ucred_caps set_ucred_caps; do krw_wrap+=("-Wl,--wrap=kernel_$fn"); done
+"$cc" "${flags[@]}" -include /src/g6/krw.h "${report[@]}" krw_lock.o -o g6-report-lpz.elf "${libs[@]}"
 for mode in split embedded; do
     extra=()
-    if [[ $mode == embedded ]]; then extra=(-DG6_EMBEDDED "${report[@]}" /src/g6/krw_lock.c "${krw_wrap[@]}"); fi
+    if [[ $mode == embedded ]]; then extra=(-DG6_EMBEDDED -include /src/g6/krw.h "${report[@]}" krw_lock.o); fi
     "$cc" "${flags[@]}" -DAUTO -DNO_LSFG -DMODE=2 /src/mihawk/{main,weights}.c /src/g6/client.c \
         "${extra[@]}" -o "engine-$mode.elf" "${libs[@]}"
     "$cc" "${flags[@]}" -DBOOT3_ELF=/out/boot3.elf -DMIHAWK_ELF="/out/engine-$mode.elf" \
