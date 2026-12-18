@@ -181,9 +181,14 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
         g6_tx.step += n;
         if (g6_tx.step < bytes) return;
     }
-    ovl_job jobs[G6_MAX_JOBS];
+    ovl_job jobs[G6_MAX_JOBS + OVL_SCALE_MAP / sizeof(ovl_job)];
+    unsigned table_bytes = njobs * sizeof *jobs;
 #ifdef G6_EMBEDDED
     memcpy(jobs, pic->jobs, njobs * sizeof *jobs);
+    if (pic->scaled) {   // the shader reads the map right after the last job (subs_blend_cs.ll: joff + count * 32)
+        memcpy((uint8_t *)jobs + table_bytes, pic->scale_map, OVL_SCALE_MAP);
+        table_bytes += OVL_SCALE_MAP;
+    }
     for (unsigned j = 0; j < count; ++j) {
         jobs[j].col_off += g6_pixels(b);
         if (g_hdr) jobs[j].alpha_off += g6_pixels(b);
@@ -192,7 +197,7 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
 #else
     g6_jobs(jobs, &pic->h, b, g_hdr);
 #endif
-    if (njobs && g6_upload(pid, g6_table(g6_tx.bank), jobs, njobs * sizeof *jobs, f)) goto fail;
+    if (njobs && g6_upload(pid, g6_table(g6_tx.bank), jobs, table_bytes, f)) goto fail;
     g6_tx.token = g6_next_token(&g6_tx, njobs, done);
 #ifdef G6_EMBEDDED
     g6_tx.staged = 1;

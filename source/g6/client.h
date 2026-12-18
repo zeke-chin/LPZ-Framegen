@@ -16,12 +16,13 @@ typedef struct {
 #ifdef G6_EMBEDDED
     // Built from validated G6SP layer data in this process, never received over IPC.
     ovl_job jobs[G6_MAX_JOBS];
+    uint8_t scale_map[OVL_SCALE_MAP];   // follows the njobs records in the table when scaled
     uint64_t due;
-    unsigned version, set_id, reuse, njobs, animated;
+    unsigned version, set_id, reuse, njobs, animated, scaled;
 #endif
 } g6_picture;
 _Static_assert(G6_MAX_JOBS == G6_CAPACITY + OVL_EQ_EXTRA && G6_MAX_JOBS < 64, "POST count");
-_Static_assert(sizeof(ovl_job) == 32 && sizeof(ovl_job) * G6_MAX_JOBS <= G6_TABLE_STEP, "jobs");
+_Static_assert(sizeof(ovl_job) == 32 && sizeof(ovl_job) * G6_MAX_JOBS + OVL_SCALE_MAP <= G6_TABLE_STEP, "jobs + scale map");
 _Static_assert(sizeof(((g6_picture *)0)->pixels) == G6_BANK_BYTES, "tile bank");
 
 static inline int g6_valid(const g6_header *p) {

@@ -117,6 +117,7 @@ typedef struct {
 } g6_layer_commit;
 
 /* DISPLAY.flags bit 0 already means guessed geometry. */
+enum { G6_DISPLAY_SCALE = 8, G6_EASE_SIDE = 2 };
 enum { G6_DISPLAY_LYRICS = 2, G6_COMMIT_LYRICS = 1, G6_EASE_SMOOTH = 1 };
 typedef struct {
     uint64_t start_us;
@@ -126,7 +127,7 @@ typedef struct {
     uint8_t ease, active, idle;
     uint8_t x0, x1, y0, y1, old0, old1, new0, new1; /* half-open tile intervals */
     uint8_t show0, show1, next0, next1; /* visible rows at the two endpoints */
-    uint8_t reserved[3];
+    uint8_t geometry[3]; /* SIDE: edge inset, LE mask of final tile rows. Otherwise zero. */
 } g6_lyrics;
 
 enum { G6_DISPLAY_EQ = 4, G6_COMMIT_EQ = 2 };

@@ -40,6 +40,16 @@ declare <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32>, i32, i32, i32 im
 declare i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32>, i32, i32, i32 immarg)
 declare void @llvm.amdgcn.raw.buffer.store.v4i32(<4 x i32>, <4 x i32>, i32, i32, i32 immarg)
 
+declare void @llvm.amdgcn.raw.buffer.store.i32(i32, <4 x i32>, i32, i32, i32 immarg)
+define i32 @g6_read_pixel(<4 x i32> %b, i32 %off) alwaysinline {
+  %v = call i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32> %b, i32 %off, i32 0, i32 0)
+  ret i32 %v
+}
+define void @g6_write_pixel(<4 x i32> %b, i32 %off, i32 %v) alwaysinline {
+  call void @llvm.amdgcn.raw.buffer.store.i32(i32 %v, <4 x i32> %b, i32 %off, i32 0, i32 0)
+  ret void
+}
+declare void @g6_draw_scale(<4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, i32, i32, i32, i32)
 declare void @g6_draw_equalizer(<4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, i32, i32)
 
 define <4 x i32> @eq_read(<4 x i32> %b, i32 %off) alwaysinline {
@@ -101,6 +111,18 @@ job:
   %clip = extractelement <4 x i32> %j1, i32 3
   %dst_off = extractelement <4 x i32> %j0, i32 0
   %base_k = extractelement <4 x i32> %j0, i32 1
+  %smode = and i32 %flags, 10
+  %scaled = icmp eq i32 %smode, 8
+  br i1 %scaled, label %scale, label %ordinary
+
+scale:
+  ; LPZ: the latched token carries the job count; the scale map follows all of them
+  %size = shl i32 %count, 5
+  %map = add i32 %joff, %size
+  call void @g6_draw_scale(<4 x i32> %blk, <4 x i32> %dst, <4 x i32> %j0, <4 x i32> %j1, i32 %flip, i32 %tid, i32 %tg, i32 %map)
+  br label %done
+
+ordinary:
   %has_eq = icmp ugt i32 %base_k, 511
   br i1 %has_eq, label %equalizer, label %tiles
 

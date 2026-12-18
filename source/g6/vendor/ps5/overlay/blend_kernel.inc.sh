@@ -51,7 +51,9 @@ build_blend_kernel() {
     "$src/lyrics_math.c" -o "$k/lyrics.bc" || return 1
   clang -target amdgcn-mesa-mesa3d -mcpu=gfx1030 -nogpulib -ffreestanding -O2 -emit-llvm -c \
     "$src/equalizer.c" -o "$k/equalizer.bc" || return 1
-  llvm-link "$src/subs_blend_cs.ll" "$src/subs_blend_math.ll" "$k/lyrics.bc" "$k/equalizer.bc" -o "$k/linked.bc" || return 1
+  clang -target amdgcn-mesa-mesa3d -mcpu=gfx1030 -nogpulib -ffreestanding -O2 -emit-llvm -c \
+    "$src/lyric_scale.c" -o "$k/scale.bc" || return 1
+  llvm-link "$src/subs_blend_cs.ll" "$src/subs_blend_math.ll" "$k/lyrics.bc" "$k/equalizer.bc" "$k/scale.bc" -o "$k/linked.bc" || return 1
   # shellcheck disable=SC2086
   opt $target --internalize-public-api-list=main -passes='internalize,always-inline,globaldce,default<O2>' \
     "$k/linked.bc" -o "$k/opt.bc" || return 1

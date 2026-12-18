@@ -61,8 +61,8 @@ static int alive(void) { return game_active(g_pid); }
 
 static void send_display(const g6_display *d) {
     net_send(G6_DISPLAY, d, sizeof *d, 0);
-    lg("display %ux%u %s max_tiles=%u lyrics=%u eq=%u", d->width, d->height, d->hdr ? "HDR" : "SDR",
-       d->max_tiles, !!(d->flags & G6_DISPLAY_LYRICS), !!(d->flags & G6_DISPLAY_EQ));
+    lg("display %ux%u %s max_tiles=%u lyrics=%u eq=%u scale=%u", d->width, d->height, d->hdr ? "HDR" : "SDR",
+       d->max_tiles, !!(d->flags & G6_DISPLAY_LYRICS), !!(d->flags & G6_DISPLAY_EQ), !!(d->flags & G6_DISPLAY_SCALE));
 }
 
 static void memory_session(void) {

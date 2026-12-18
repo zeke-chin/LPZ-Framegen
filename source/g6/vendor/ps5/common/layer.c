@@ -95,6 +95,19 @@ void layer_tiles(layer_store *s, const uint8_t *payload, uint32_t len) {
 }
 
 static int valid_lyrics(const g6_lyrics *a, const layer_pic *p) {
+    if (a->ease == G6_EASE_SIDE) {
+        if (a->y0 >= a->y1 || a->y1 > 16 || a->x1 <= a->x0 || a->x1 - a->x0 > 8 ||
+            (a->x0 != 0 && a->x1 != 30) || a->geometry[0] >= 128) return 0;
+        /* Every highlight must span one complete cue. No partial masks or shifts outside the grid. */
+        unsigned ends = a->geometry[1] | (a->geometry[2] << 8);
+        if ((ends >> (a->y1 - 1)) != 1 || (ends & ((1u << a->y0) - 1))) return 0;
+        unsigned edges = (ends << 1) | (1u << a->y0);
+        unsigned ids[] = {a->old0, a->old1, a->new0, a->new1, a->show0, a->show1, a->next0, a->next1};
+        for (unsigned i = 0; i < 8; i++)
+            if (ids[i] > 16 || !(edges & (1u << ids[i]))) return 0;
+        if ((edges & ((1u << a->old1) - 1)) >> (a->old0 + 1) ||
+            (edges & ((1u << a->new1) - 1)) >> (a->new0 + 1)) return 0;
+    }
     return p->tile && p->width == 3840 && p->height == 2160 &&
            a->x0 < a->x1 && a->x1 <= p->tiles_x && a->y0 < a->y1 && a->y1 * G6_TILE <= p->height &&
            a->y0 <= a->old0 && a->old0 < a->old1 && a->old1 <= a->y1 &&
@@ -103,7 +116,8 @@ static int valid_lyrics(const g6_lyrics *a, const layer_pic *p) {
            a->y0 <= a->next0 && a->next0 <= a->new0 && a->new1 <= a->next1 && a->next1 <= a->y1 &&
            a->top + G6_TILE <= a->bottom && a->bottom <= p->height &&
            a->from_y >= -2160 && a->from_y <= 2160 && a->to_y >= -2160 && a->to_y <= 2160 &&
-           a->duration_ms >= 100 && a->duration_ms <= 1000 && a->ease <= G6_EASE_SMOOTH;
+           a->duration_ms >= (a->ease == G6_EASE_SIDE ? 1 : 100) && a->duration_ms <= 1000 &&
+           a->ease <= G6_EASE_SIDE;
 }
 
 int layer_commit(layer_store *s, const uint8_t *payload, uint32_t len, g6_layer_ack *ack) {

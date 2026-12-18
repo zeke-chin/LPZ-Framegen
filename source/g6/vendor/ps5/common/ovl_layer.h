@@ -13,6 +13,9 @@
 int ovl_pack_layer(const layer_pic *pic, const ovl_swizzle *sw, const ovl_lut *hdr,
                    uint32_t set_off, uint32_t capacity, ovl_job *jobs, uint32_t *set);
 
+/* Repartition lyric jobs by cue. The slot map follows the final job (including EQ jobs). */
+void ovl_scale_jobs(const layer_pic *pic, ovl_job *jobs, unsigned n, uint8_t map[OVL_SCALE_MAP]);
+
 /* After packing, provide n + OVL_EQ_EXTRA slots. Returns the number of procedural-only jobs appended. */
 unsigned ovl_equalizer_jobs(const layer_pic *pic, ovl_job *jobs, unsigned n, int hdr);
 

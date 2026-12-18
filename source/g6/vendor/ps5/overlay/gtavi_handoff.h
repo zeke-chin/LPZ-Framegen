@@ -183,6 +183,7 @@ _Static_assert(GTAVI_HANDOFF_RVA + sizeof(struct gtavi_handoff) <= GTAVI_SLOT_EN
 #define GTAVI_MB_F_BLENDING 0x04u   /* the hook records the blend */
 /* The offer always names the free pixel bank. On REUSE the writer only fills the
  * alternate job page (selected by generation parity), referencing the front pixels. */
+#define GTAVI_MB_F_SCALE 0x40u
 #define GTAVI_MB_F_EQ 0x20u
 #define GTAVI_MB_F_LYRICS 0x10u
 #define G6OV_PUB_REUSE 0x8000u

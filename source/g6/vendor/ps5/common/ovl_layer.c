@@ -89,7 +89,11 @@ int ovl_pack_layer(const layer_pic *pic, const ovl_swizzle *sw, const ovl_lut *h
         uint32_t alpha = capacity * OVL_TILE_BYTES + j * OVL_TILE_TEXELS;
         jobs[j] = (ovl_job){.dst_off = i * OVL_TILE_BYTES, .k = k, .col_off = set_off + colour,
                             .alpha_off = hdr ? set_off + alpha : 0, .flags = hdr ? OVL_JOB_HDR : 0};
-        motion(&jobs[j], &pic->lyrics, i % OVL_GRID_W, i / OVL_GRID_W);
+        const g6_lyrics *a = &pic->lyrics;
+        unsigned tx = i % OVL_GRID_W, ty = i / OVL_GRID_W;
+        if (a->ease == G6_EASE_SIDE && tx >= a->x0 && tx < a->x1 && ty >= a->y0 && ty < a->y1)
+            jobs[j].flags |= OVL_JOB_SCALE;
+        else motion(&jobs[j], &pic->lyrics, i % OVL_GRID_W, i / OVL_GRID_W);
         if (set)
             pack_tile(pic->tile[i], i < total - OVL_GRID_W ? OVL_TILE_DIM : last_rows, sw, hdr,
                       set + j * OVL_TILE_TEXELS, hdr ? (uint8_t *)set + alpha : NULL);
@@ -109,6 +113,7 @@ unsigned ovl_equalizer_jobs(const layer_pic *pic, ovl_job *jobs, unsigned n, int
             unsigned i = 0;
             for (; i < n; ++i) {
                 ovl_job *j = &jobs[i];
+                if (OVL_IS_SCALE(j->flags)) continue;
                 if (j->clip ? j->dst_off == tx * OVL_TILE_BYTES && j->endpoints == ty * 128u * 65537u
                               && (e->y >= (j->clip & 65535u) && e->y + e->height <= (j->clip >> 16))
                             : j->dst_off == dst) break;
@@ -124,4 +129,60 @@ unsigned ovl_equalizer_jobs(const layer_pic *pic, ovl_job *jobs, unsigned n, int
             jobs[i].start_ms = e->start_ms;
         }
     return extra;
+}
+
+/* The focus stays at full size. All earlier/later rows shrink about their common
+ * aligned edge. Interpolating the two layouts preserves separation during a scroll. */
+static int row_center(int lo, int hi, int first, int last, int dy) {
+    if (lo == first) return (lo + hi) * 64 + dy;
+    int above = hi <= first;
+    int distance = above ? 2 * first - lo - hi : lo + hi - 2 * last;
+    int gap = 16 + (distance * 64 * (above ? 60 : 66) + 50) / 100;
+    return dy + (above ? first * 128 - gap : last * 128 + gap);
+}
+
+static unsigned role(unsigned row, unsigned first, unsigned last) {
+    return row < first ? 0 : row >= last ? 2 : 1;
+}
+
+void ovl_scale_jobs(const layer_pic *pic, ovl_job *jobs, unsigned n, uint8_t map[OVL_SCALE_MAP]) {
+    const g6_lyrics *a = &pic->lyrics;
+    unsigned ends = a->geometry[1] | (a->geometry[2] << 8);
+    unsigned right = a->x1 == 30, anchor = right ? 3840 - a->geometry[0] : a->geometry[0];
+    memset(map, 0, OVL_SCALE_MAP);
+    unsigned begin = a->y0, index = 0;
+    for (unsigned end = begin + 1; end <= a->y1; ++end) {
+        if (!(ends & (1u << (end - 1)))) continue;
+        unsigned first = index, count = 0;
+        /* The packer orders real slots by source row. Static content may be interleaved. */
+        while (index < n) {
+            ovl_job *j = &jobs[index];
+            unsigned tile = j->dst_off / OVL_TILE_BYTES, y = tile / 30;
+            if (OVL_IS_SCALE(j->flags)) {
+                if (y >= end) break;
+                map[y * 8 + ((tile % 30) & 7)] = (uint8_t)(index + 1);
+                count++;
+            }
+            index++;
+        }
+        unsigned r0 = role(begin, a->old0, a->old1);
+        unsigned r1 = role(begin, a->new0, a->new1);
+        unsigned hidden0 = begin < a->show0 || begin >= a->show1;
+        unsigned hidden1 = begin < a->next0 || begin >= a->next1;
+        int y0 = row_center(begin, end, a->old0, a->old1, a->from_y);
+        int y1 = row_center(begin, end, a->new0, a->new1, a->to_y);
+        unsigned part = 0;
+        for (unsigned i = first; i < index; i++) {
+            ovl_job *j = &jobs[i];
+            if (!OVL_IS_SCALE(j->flags)) continue;
+            j->dst_off = (a->x1 - a->x0 - 1u) * OVL_TILE_BYTES;
+            j->k |= (part++ << 9) | (count << 15) | ((unsigned)a->duration_ms << 21);
+            j->flags |= (hidden0 << 2) | (hidden1 << 31);
+            j->flags |= (r0 << 4) | (r1 << 6) | (anchor << 8) | (begin << 20) | (end << 25) | (right << 30);
+            j->start_ms = (uint32_t)(a->start_us / 1000);
+            j->endpoints = (uint16_t)y0 | ((uint32_t)y1 << 16);
+            j->clip = a->top | ((uint32_t)a->bottom << 16);
+        }
+        begin = end;
+    }
 }

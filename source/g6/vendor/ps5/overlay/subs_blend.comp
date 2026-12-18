@@ -115,6 +115,73 @@ void draw_equalizer(uint tid, uint dst_off, uint info, uint col_off, uint alpha_
     }
 }
 
+// Reference for lyric_scale.c: inverse pixel centers in Q8, OutCubic and scale in Q14.
+uint texel_offset(uint x, uint y)
+{
+    x &= 127u;
+    return ((x << 2) & 12u) ^ ((x << 5) & 0x380u) ^ ((x << 4) & 0x400u)
+         ^ ((x << 6) & 0x800u) ^ ((x << 9) & 0xa000u) ^ dy(y & 127u);
+}
+
+int interpolate(int a, int b, int p) { return a + (((b - a) * p + 8192) >> 14); }
+
+// LPZ: time and map come from the latched pair, as in subs_blend_cs.ll
+void draw_scaled(uint tg, uint tid, uint jw, uint flip_ms, uint map)
+{
+    uint info = blk.w[jw+1], f = blk.w[jw+4], bounds = blk.w[jw+7];
+    bool hdr = (f & 1u) != 0u, right = (f & (1u << 30)) != 0u;
+    int r0 = int((f >> 4) & 3u), r1 = int((f >> 6) & 3u);
+    int duration = int(info >> 21);
+    int elapsed = clamp(int(flip_ms - blk.w[jw+5]), 0, duration);
+    int t = 16384 - elapsed * 16384 / duration;
+    int p = 16384 - ((((t*t+8192) >> 14)*t+8192) >> 14);
+    const int alpha[3] = int[](66,255,115);
+    const int scale[3] = int[](9830,16384,10813);
+    int a = interpolate((f & 4u) != 0u ? 0 : alpha[r0], (f >> 31) != 0u ? 0 : alpha[r1], p);
+    if (r0 == 1 && r1 == 0 && (f >> 31) == 0u)
+        a = max(66,interpolate(interpolate(255,64,min(16384,2*p)),0,p));
+    if (a == 0) return;
+    uint k = ((info & 511u) * uint(a + (a >> 7))) >> 8;
+    int s = interpolate(scale[r0],scale[r1],p), inv = (1 << 28) / s;
+    int ends = int(blk.w[jw+6]), cy = interpolate((ends << 16) >> 16,ends >> 16,p);
+    int anchor = int((f >> 8) & 4095u);
+    int lo = int((f >> 20) & 31u)*128, hi = int((f >> 25) & 31u)*128;
+    int width = (int(blk.w[jw] >> 16)+1)*128;
+    int left = right ? 3840-width : 0, limit = left+width;
+    int x0 = anchor + (((left-anchor)*s) >> 14), x1 = anchor + (((limit-anchor)*s+16383) >> 14);
+    int radius = ((hi-lo)*s+32767) >> 15;
+    int y0 = max(cy-radius,int(bounds & 65535u)), y1 = min(cy+radius,int(bounds >> 16));
+    uint colours = blk.w[jw+2]-tg*65536u, alphas = blk.w[jw+3]-tg*16384u;
+    uint bits = hdr ? 10u : 8u, mask = (1u << bits)-1u;
+    for (int y = y0 + int((info >> 9) & 63u); y < y1; y += int((info >> 15) & 63u))
+    for (int x = x0 + int(tid); x < x1; x += 256)
+    {
+        if (uint(x) >= 3840u) continue;
+        int sx = anchor*256 + (((2*(x-anchor)+1)*inv) >> 7)-128;
+        int sy = (lo+hi)*128 + (((2*(y-cy)+1)*inv) >> 7)-128;
+        uint fx = uint(sx & 255), fy = uint(sy & 255);
+        uvec4 sum = uvec4(0);
+        for (int i = 0; i < 4; i++)
+        {
+            int u = (sx >> 8)+(i & 1), v = (sy >> 8)+(i >> 1);
+            if (u < left || u >= limit || v < lo || v >= hi) continue;
+            uint id = uint((v >> 7)*8 + ((u >> 7) & 7));
+            uint slot = (blk.w[(map+id) >> 2] >> (8u*(id & 3u))) & 255u;
+            if (slot == 0u) continue;
+            uint off = (slot-1u)*65536u + texel_offset(uint(u),uint(v));
+            uint c = blk.w[(colours + off) >> 2];
+            uint al = hdr ? (blk.w[(alphas + off/4u) >> 2] >> (2u*(off & 12u))) & 255u : c >> 24;
+            uint weight = ((i & 1) != 0 ? fx : 256u-fx) * ((i & 2) != 0 ? fy : 256u-fy);
+            sum += uvec4(c & mask,(c >> bits) & mask,(c >> (2u*bits)) & mask,al)*weight;
+        }
+        sum = (sum + 32768u) >> 16;
+        if (sum.w == 0u) continue;
+        uint c = sum.x | (sum.y << bits) | (sum.z << (bits*2u));
+        uint at = (uint((y >> 7)*30 + (x >> 7))*65536u + texel_offset(uint(x),uint(y))) >> 2;
+        dst.w[at] = hdr ? blend_hdr(dst.w[at],c,sum.w,k) : blend_sdr(dst.w[at],c | (sum.w << 24),k);
+    }
+}
+
 void main()
 {
     uint tg = gl_WorkGroupID.x, tid = gl_LocalInvocationID.x;
@@ -129,6 +196,11 @@ void main()
     uint dst_off = blk.w[jw], k = blk.w[jw + 1u], col_off = blk.w[jw + 2u], alpha_off = blk.w[jw + 3u];
     uint flags = blk.w[jw + 4u], clip = blk.w[jw + 7u];
     bool hdr = (flags & 1u) != 0u;
+    if ((flags & 10u) == 8u)
+    {
+        draw_scaled(tg, tid, jw, blk.w[(args.latch_off + 4u) >> 2], 65536u + bank * 2048u + count * 32u);
+        return;
+    }
     if (k > 511u)
     {
         draw_equalizer(tid, dst_off, k, col_off, alpha_off, blk.w[jw+5u], blk.w[jw+6u], clip, hdr);

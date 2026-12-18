@@ -29,6 +29,9 @@
 /* One record per non-transparent tile. All offsets are bytes, relative to the start of the respective buffer. */
 #define OVL_EQ_EMPTY (1u << 31)
 #define OVL_EQ_EXTRA 4u  /* 42x34 can intersect at most four tiles */
+#define OVL_JOB_SCALE 8u   /* only if MOVE is clear (otherwise bit 3 is part of the rate) */
+#define OVL_IS_SCALE(f) (((f) & (OVL_JOB_SCALE | OVL_JOB_MOVE)) == OVL_JOB_SCALE)
+#define OVL_SCALE_MAP 128u /* 16 rows x 8 columns, slot + 1, zero for transparent */
 #define OVL_JOB_HDR 1u
 #define OVL_JOB_MOVE 2u
 #define OVL_JOB_SMOOTH 4u

@@ -11,7 +11,7 @@ static g6_picture pic;
 static ovl_swizzle sw;
 #ifdef G6_EMBEDDED
 static unsigned offered, last_set, last_id;
-uint32_t overlay_display_flags(void) { return id ? G6_DISPLAY_LYRICS | G6_DISPLAY_EQ : 0; }
+uint32_t overlay_display_flags(void) { return id ? G6_DISPLAY_LYRICS | G6_DISPLAY_EQ | G6_DISPLAY_SCALE : 0; }
 int overlay_staged(void) { return offered != 0; }
 #else
 static ovl_job jobs[G6_CAPACITY];
@@ -97,8 +97,11 @@ uint16_t overlay_poll(uint64_t t, uint8_t *hdr) {
         n = p->tile && (p->width != 3840 || p->height != 2160) ? -1 :
             ovl_pack_layer(p, &sw, *hdr ? &hdr_lut : NULL, 0, G6_CAPACITY, pic.jobs,
                            pic.reuse ? NULL : pic.pixels);
+        pic.scaled = n >= 0 && p->lyrics.ease == G6_EASE_SIDE;
         if (n >= 0) {
             pic.h.count = (unsigned)n;
+            // As in the G6OV writer: the scale map is built before the equalizer jobs are appended.
+            if (pic.scaled) ovl_scale_jobs(p, pic.jobs, (unsigned)n, pic.scale_map);
             pic.njobs = (unsigned)n + ovl_equalizer_jobs(p, pic.jobs, n, *hdr);
         }
     }
@@ -106,7 +109,7 @@ uint16_t overlay_poll(uint64_t t, uint8_t *hdr) {
     if (changed) {
         if (n < 0) {
             net_layer_presented(v, 0);
-            pic.njobs = pic.h.count = pic.reuse = pic.set_id = pic.animated = 0;
+            pic.njobs = pic.h.count = pic.reuse = pic.set_id = pic.animated = pic.scaled = 0;
             pic.due = 0;
         }
         offered = id;
