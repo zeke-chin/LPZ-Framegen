@@ -459,6 +459,12 @@ static int try_patch(pid_t pid) {
   _Static_assert(POOL_CUT == G6_POOL_BYTES, "four-buffer build required");
   int output = read_cfg("saida", 0);
   int subs = output == 0 && xrs_cfg() && read_cfg("network", 1) && g6_requested(pid);
+  if (!subs) {   /* why the subtitle budget was not reserved: every condition, in order */
+    app_info_t ai = {0}; int air = sceKernelGetAppInfo(pid, &ai);
+    fprintf(g_log, "G6: why: saida=%d xrs=%d network=%d enable=%d server=%d appinfo=%d title=%.9s build=%d\n", output, xrs_cfg(),
+            read_cfg("network", 1), !access(G6_ENABLE, F_OK), !access(G6_SERVER, R_OK), air, g6_title_ok(pid) ? "ok" : ai.title_id,
+            (int)check_build(pid, BASE, g6_read));
+  }
   const uint64_t POOL_NEW = POOL_STOCK - POOL_CUT - (subs ? G6_EXTRA_BYTES : 0);
   fprintf(g_log, "G6: reserve %u MiB (explicit 4K only)\n", subs ? (unsigned)(G6_EXTRA_BYTES >> 20) : 0);
 #else
