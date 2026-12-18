@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // One outstanding POST. Both frame indices can hold a different old picture.
 // A new publication is allowed only after the previous one was latched, even
-// when its ACK timed out. No use of the frame generator's staging buffer.
+// when its ACK timed out. Pixel and table uploads share LPZ's staging buffer.
 #pragma once
 #include "client.h"
 typedef struct {

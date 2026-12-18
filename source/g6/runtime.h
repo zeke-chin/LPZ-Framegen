@@ -64,7 +64,7 @@ static void g6_prepare(pid_t pid, FILE *f, const struct mh_state *s) {
             (unsigned long)base);
 }
 static int g6_write(pid_t pid, unsigned off, const void *src, unsigned len) {
-    if (!g6_base || off < G6_POST || off > G6_CLEAN || len > G6_CLEAN - off || fg_stopped(pid)) return -1;
+    if (!g6_base || (off != G6_POST && off != G6_CLOCK) || len != sizeof(uint32_t) || fg_stopped(pid)) return -1;
     return kernel_proc_copyin(pid, src, g6_base + off, len);
 }
 // Bulk data (tile pixels, job tables) goes through LPZ's staging area like every other LPZ upload: the CPU never
@@ -75,7 +75,7 @@ static int g6_write(pid_t pid, unsigned off, const void *src, unsigned len) {
 _Static_assert(G6_XFER == MH_STG_XFER, "staging transfer size");
 #endif
 static int g6_upload(pid_t pid, unsigned off, const void *src, unsigned len, FILE *f) {
-    if (!g6_base || off < G6_TABLE || off > G6_CLEAN || len > G6_CLEAN - off) return -1;
+    if (!g6_base || off < G6_TABLE || off > G6_CLEAN || len > G6_CLEAN - off || len > G6_XFER) return -1;
     return upload(pid, g6_base + off, src, len, f, NULL);
 }
 static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
@@ -173,15 +173,16 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
                     b, g6_tx.bank);
         unsigned off = g6_tx.step;
         unsigned n = bytes - off;
-        if (n > G6_XFER) n = G6_XFER;   // one staging transfer per control tick
+        if (n > G6_XFER) n = G6_XFER;
         unsigned colours = count * OVL_TILE_BYTES;
         if (off < colours && n > colours - off) n = colours - off;
         if (off >= colours) off += (G6_CAPACITY - count) * OVL_TILE_BYTES;
         if (g6_upload(pid, g6_pixels(b) + off, (const uint8_t *)pic->pixels + off, n, f)) goto fail;
         g6_tx.step += n;
-        if (g6_tx.step < bytes) return;
+        // The table shares this tick's staging budget, even on the final pixel chunk.
+        if (g6_tx.step < bytes || G6_XFER - n < G6_TABLE_STEP) return;
     }
-    ovl_job jobs[G6_MAX_JOBS + OVL_SCALE_MAP / sizeof(ovl_job)];
+    ovl_job jobs[G6_TABLE_STEP / sizeof(ovl_job)];
     unsigned table_bytes = njobs * sizeof *jobs;
 #ifdef G6_EMBEDDED
     memcpy(jobs, pic->jobs, njobs * sizeof *jobs);

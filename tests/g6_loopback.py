@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 G6 = ROOT / 'source/g6'
@@ -16,6 +17,10 @@ from gta6srv import protocol as wire
 from gta6srv.protocol import T
 from gta6srv.server import Server, HudPrefs
 from gta6srv import lyrics
+from gta6srv.hudstate import build
+
+EMBEDDED_FLAGS = wire.DISPLAY_LYRICS | wire.DISPLAY_EQ | wire.DISPLAY_SCALE
+assert EMBEDDED_FLAGS == 14
 
 def receive(sock, kind):
     def take(n):
@@ -45,7 +50,7 @@ def connect(listener, hdr, embedded):
     caps = wire.CAP_VERIFIED | wire.CAP_LAYER | wire.CAP_RADIO | wire.CAP_WAVES | wire.CAP_AUDIO
     assert hello.caps == (caps | (wire.CAP_PRESENT if embedded else 0)) and hello.title == 'PPSA38500'
     assert hello.game_version == '01.002.001'
-    flags = wire.DISPLAY_LYRICS | wire.DISPLAY_EQ if embedded else 0
+    flags = EMBEDDED_FLAGS if embedded else 0
     assert wire.Display.unpack(receive(s, T.DISPLAY)) == wire.Display(3840, 2160, hdr, 7, 48, flags)
     return s
 
@@ -102,6 +107,11 @@ def extensions(s):
     ack(s, 18)
     send(s, 19, [], flags=2, extra=eq)
     send(s, 20, [])
+    # One full SDR staging transfer, then the largest possible table (48 + 4 jobs).
+    send(s, 21, [1] * 15)
+    side = wire.Lyrics(now(), 0, 0, -128, 0, 384, 300, wire.EASE_SIDE, 255, 96,
+                       0, 8, 0, 2, 0, 1, 1, 2, 0, 2, 0, 2, 58, 3)
+    send(s, 22, [1] * 48, flags=3, extra=side.pack() + eq)
 
 def stop(proc, temp):
     (temp / 'stop').touch()
@@ -112,7 +122,47 @@ def stop(proc, temp):
         proc.wait()
         raise
     assert proc.returncode == 0 and 'stopped' in out and not (temp / 'stop').exists(), out
-    return [int(row.split()[1]) for row in out.splitlines() if row.startswith('post ')]
+    counts = [int(row.split()[1]) for row in out.splitlines() if row.startswith('post ')]
+    maps = [(int(seq), int(base), bytes.fromhex(data)) for _, seq, base, data in
+            (row.split() for row in out.splitlines() if row.startswith('scale '))]
+    return counts, maps
+
+async def scale_test(srv, session):
+    # Feed synthetic song state to the real server renderer, encoder and TCP session.
+    srv.loop = asyncio.get_running_loop()
+    srv.prefs.musicPosition = 'left' if session.display.hdr else 'right'
+    state = build(srv.prefs, None, None, 0, 0)
+    cues = [dict(index=i, original=line, translation=zh, startSeconds=i*3, endSeconds=i*3+3)
+            for i, (line, zh) in enumerate([('The last train', '末班车'), ('City lights', '城里的灯'),
+                                           ('Across the bridge', '驶过大桥')])]
+    expected = []
+    for seq in (1, 2):
+        state['music'] = dict(visible=True, audioId='feed', title='Night Train', artist='Westbound',
+                              currentIndex=seq, positionSeconds=seq*3, cues=cues)
+        with patch('gta6srv.server.build', return_value=state):
+            srv.tick()
+        assert session.stats['lyrics_scale'] and srv.column.anim.ease == wire.EASE_SIDE == 2
+        a = srv.column.anim
+        assert a.inset and a.row_ends.bit_count() == len(cues)
+        if seq == 2:
+            assert a.old1 == a.new0 and session.stats['lyrics_moves'] == 1
+        # Independently number all visible source tiles, including static metadata.
+        slots = bytearray(128)
+        slot = 0
+        for y in range(17):
+            for x in range(30):
+                if srv.column.frame[y*128:(y+1)*128, x*128:(x+1)*128, 3].any():
+                    slot += 1
+                    if a.y0 <= y < a.y1 and a.x0 <= x < a.x1:
+                        slots[y*8 + x%8] = slot
+        assert any(slots) and slot == srv.column.used
+        expected.append((seq, seq-1, bytes(slots)))
+        for _ in range(200):
+            if not session.pending:
+                break
+            await asyncio.sleep(0.01)
+        assert session.stats.get('shown_set') == seq, session.stats
+    return expected
 
 async def server_test(exe, temp, hdr):
     # Never connect to the operator's listening port. Server._client evicts
@@ -131,10 +181,13 @@ async def server_test(exe, temp, hdr):
             session = srv.session
             assert session and session.verified and session.timed
             assert lyrics.supported(session.display, session.clock.offset)
-            assert session.display.flags & wire.DISPLAY_EQ and session.display.hdr == hdr
+            assert session.display.flags == EMBEDDED_FLAGS and session.display.hdr == hdr
             print('Server._client negotiated', session.hello.caps, session.display)
+            expected = await scale_test(srv, session)
         finally:
-            await asyncio.to_thread(stop, proc, temp)
+            _, maps = await asyncio.to_thread(stop, proc, temp)
+        assert maps == expected, maps
+        print('scale', srv.prefs.musicPosition, 'HDR' if hdr else 'SDR', 'ease=2, map + reuse OK')
 
 def run(exe, temp, hdr):
     embedded = exe.name == 'embedded'
@@ -159,13 +212,14 @@ def run(exe, temp, hdr):
                     extensions(s)
             assert proc.poll() is None
         finally:
-            counts = stop(proc, temp)
+            counts, maps = stop(proc, temp)
         # Immediate clear may supersede the blank after the rejected 49th tile.
         if counts[3:5] == [0, 0]:
             counts.pop(3)
         assert counts[:7] == [3, 2, 48, 0, 1, 0, 1], counts
         if embedded:
-            assert counts[7:13] == [52, 52, 48, 0, 4, 0], counts
+            assert counts[7:15] == [52, 52, 48, 0, 4, 0, 15, 52], counts
+            assert maps == [(22, 0, bytes(range(1, 9)) + bytes(range(31, 39)) + bytes(112))], maps
         print(exe.name, 'HDR' if hdr else 'SDR', counts, 'OK')
 
 with tempfile.TemporaryDirectory() as tmp:

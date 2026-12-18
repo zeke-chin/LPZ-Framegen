@@ -16,7 +16,7 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-// V# s2..s5: the GPU block, byte-addressed (job tables at args.latch_off, colour and alpha tiles)
+// V# s2..s5: the GPU block, byte-addressed (pair latch, job tables, colour and alpha tiles)
 layout(std430, set = 0, binding = 0) readonly buffer Block
 {
     uint w[];
@@ -192,13 +192,14 @@ void main()
     if (bank >= 3u || count > 52u || tg >= count || tid >= 256u)
         return;
     // gpu_blend.h GpuJob: dst_off, k, col_off, alpha_off, flags, start_ms, endpoints, clip (bytes)
-    uint jw = ((65536u + bank * 2048u) + tg * 32u) >> 2;
+    uint joff = 65536u + bank * 2048u;
+    uint jw = (joff + tg * 32u) >> 2;
     uint dst_off = blk.w[jw], k = blk.w[jw + 1u], col_off = blk.w[jw + 2u], alpha_off = blk.w[jw + 3u];
     uint flags = blk.w[jw + 4u], clip = blk.w[jw + 7u];
     bool hdr = (flags & 1u) != 0u;
     if ((flags & 10u) == 8u)
     {
-        draw_scaled(tg, tid, jw, blk.w[(args.latch_off + 4u) >> 2], 65536u + bank * 2048u + count * 32u);
+        draw_scaled(tg, tid, jw, blk.w[(args.latch_off + 4u) >> 2], joff + count * 32u);
         return;
     }
     if (k > 511u)

@@ -41,16 +41,9 @@ static uint32_t *barrier(uint32_t *w, uint64_t mark, uint32_t val) {
 #include "render.h"
 static uint32_t memory[G6_CLEAN / 4];
 static uint64_t tail;
+static unsigned tick_bytes, table_off, table_bytes;
 static int kernel_proc_copyin(pid_t pid, const void *src, uint64_t a, size_t n) {
-    assert(pid == 42 && a >= tail && n <= sizeof memory && a-tail <= sizeof memory-n);
-#ifdef G6_EMBEDDED
-    if (a >= tail + G6_PIXELS) {
-        unsigned id;
-        const g6_picture *pic = g6_take(&id);
-        assert(pic && !pic->reuse);
-        if (pic->set_id == 10) assert(now_us() < pic->due);
-    }
-#endif
+    assert(pid == 42 && (a == tail + G6_POST || a == tail + G6_CLOCK) && n == 4);
     memcpy((char *)memory + (a-tail), src, n);
     return 0;
 }
@@ -62,9 +55,30 @@ static int kernel_proc_copyout(pid_t pid, uintptr_t a, void *dst, size_t n) {
 }
 static int upload(pid_t pid, uint64_t a, const void *p, uint64_t n, FILE *f, const char *msg) {
     (void)f; (void)msg;
-    return kernel_proc_copyin(pid, p, a, n);
+    assert(pid == 42 && a >= tail && n <= sizeof memory && a-tail <= sizeof memory-n);
+    tick_bytes += n;
+    if (a >= tail + G6_TABLE && a < tail + G6_PIXELS) {
+        assert(n <= G6_TABLE_STEP);
+        table_off = a - tail;
+        table_bytes = n;
+    }
+#ifdef G6_EMBEDDED
+    if (a >= tail + G6_PIXELS) {
+        unsigned id;
+        const g6_picture *pic = g6_take(&id);
+        assert(pic && !pic->reuse);
+        if (pic->set_id == 10) assert(now_us() < pic->due);
+    }
+#endif
+    memcpy((char *)memory + (a-tail), p, n);
+    return 0;
 }
 #include "runtime.h"
+static void tick(uint64_t us) {
+    tick_bytes = 0;
+    g6_tick(42, stderr, us);  // LPZ still owns the output after the reporter clears g_pid.
+    assert(tick_bytes <= G6_XFER);
+}
 int sceKernelSendNotificationRequest(int n, void *p, size_t s, int b) {
     (void)n; (void)p; (void)s; (void)b; return 0;
 }
@@ -160,7 +174,7 @@ int main(int argc, char **argv) {
     assert(g6_free_pixels(&g6_tx, (unsigned[]){256, 513}) == 0);
 #endif
     g6_set_output(5, g_pid);
-    g6_tick(g_pid, stderr, 1);
+    tick(1);
     assert(!g6_output() && g6_clear && memory[G6_POST/4] == g6_clear);
     g6_enabled = 1;
 #ifdef G6_EMBEDDED
@@ -170,7 +184,7 @@ int main(int argc, char **argv) {
     g6_tx.backing[2] = 0;
     assert(g6_free_pixels(&g6_tx, (unsigned[]){770, 513}) == 2);
 #endif
-    g6_tick(g_pid, stderr, 2);
+    tick(2);
     assert(!g6_output());
     g6_prepare(g_pid, stderr, &state);
     assert(!g6_valid(&(g6_header){.count=49}));
@@ -186,11 +200,11 @@ int main(int argc, char **argv) {
 #endif
     unsigned last = 0, k = 0;
     for (;;) {
-        g6_tick(42, stderr, now_us());
+        tick(now_us());
         if (g6_stopping()) {
 #ifdef G6_EMBEDDED
             // The worker may have observed the marker just after g6_tick.
-            g6_tick(42, stderr, now_us());
+            tick(now_us());
             assert(!g6_output() && g6_clear && memory[G6_POST/4] == g6_clear);
             g6_shutdown();
 #else
@@ -204,6 +218,9 @@ int main(int argc, char **argv) {
         if (last != post) {
             unsigned b = post & 3, count = (post >> 2) & 63;
             assert(b < 3 && count <= G6_MAX_JOBS);
+            // Decode from POST exactly as subs_blend_cs.ll does, independent of the uploader.
+            unsigned joff = 65536 + b * 2048;
+            const uint8_t *map = NULL;
 #ifdef G6_EMBEDDED
             unsigned pixels = g6_tx.backing[b];
             unsigned id;
@@ -211,11 +228,29 @@ int main(int argc, char **argv) {
             assert(pic && id == g6_output() && now_us() >= pic->due);
             if (pic->animated) assert(memory[G6_CLOCK/4] != 0);
             if (pic->reuse) assert(pixels == g6_tx.last_pixels && pic->reuse == g6_tx.set_id);
+            assert(count == pic->njobs);
+            if (pic->scaled) {
+                map = (const uint8_t *)memory + joff + count * 32;
+                assert(!memcmp(map, pic->scale_map, 128));
+                printf("scale %u %u ", pic->set_id, pic->reuse);
+                for (unsigned i = 0; i < 128; ++i) printf("%02x", map[i]);
+                putchar('\n');
+            }
 #else
             unsigned pixels = b;
 #endif
-            const ovl_job *j = (const void *)&memory[g6_table(b)/4];
+            if (count) assert(table_off == joff && table_bytes == count * 32 + (map ? 128 : 0));
+            table_bytes = 0;
+            const ovl_job *j = (const void *)&memory[joff/4];
             for (unsigned i = 0; i < count; ++i) {
+#ifdef G6_EMBEDDED
+                ovl_job expected = pic->jobs[i];
+                if (i < pic->h.count) {
+                    expected.col_off += g6_pixels(pixels);
+                    if (g_hdr) expected.alpha_off += g6_pixels(pixels);
+                }
+                assert(!memcmp(j+i, &expected, sizeof expected));
+#endif
                 if (j[i].k & OVL_EQ_EMPTY) {
                     assert(!j[i].col_off && !j[i].alpha_off && (j[i].k & 511) == 256);
                     continue;
@@ -224,7 +259,11 @@ int main(int argc, char **argv) {
                 assert(j[i].dst_off < G6_SURFACE_BYTES && (j[i].k & 511) == 256);
                 assert((j[i].flags & OVL_JOB_HDR) == (unsigned)g_hdr);
                 if (j[i].flags & OVL_JOB_MOVE) assert(j[i].clip && j[i].start_ms);
-                if (g_hdr) assert(((uint8_t *)memory)[j[i].alpha_off] == 255);
+                if (g_hdr) assert(j[i].alpha_off == g6_pixels(pixels) + G6_CAPACITY * OVL_TILE_BYTES + i * OVL_TILE_TEXELS);
+                if (map) {
+                    assert(!!memchr(map, i + 1, 128) == OVL_IS_SCALE(j[i].flags));
+                    if (OVL_IS_SCALE(j[i].flags)) assert(j[i].clip && (j[i].k >> 21) && ((j[i].k >> 15) & 63));
+                } else if (g_hdr) assert(((uint8_t *)memory)[j[i].alpha_off] == 255);
                 else assert(memory[j[i].col_off/4] == 0xff336699);
             }
             printf("post %u\n", count); fflush(stdout);

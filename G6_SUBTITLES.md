@@ -1,6 +1,6 @@
 # LPZ 2.0 与 GTA VI 字幕
 
-实验分支 `wip/g6-subtitles`，基线为 [LPZ v2.0](https://github.com/Lilpez/LPZ-Framegen/tree/158e2eee63310fc92028910b4b85ea67be16a8d4)。字幕端取自 [gta6-subs-ps5 296aacf](https://github.com/zeke-chin/gta6-subs-ps5/tree/296aacf4309c47c0313a9f73e5aebcbc2a37519c)，来源和许可证见 [vendor 说明](source/g6/vendor/README.md)。组合版本按 GPL-3.0 发布。
+实验分支 `wip/g6-lyric-scale`，基于 `wip/g6-subtitles` 的 `cb11420` 和 [LPZ v2.0](https://github.com/Lilpez/LPZ-Framegen/tree/158e2eee63310fc92028910b4b85ea67be16a8d4)。字幕端取自 [gta6-subs-ps5 dec397d](https://github.com/zeke-chin/gta6-subs-ps5/tree/dec397d07e0aa383c7e59ef51f6705b4810bfa0f)，来源和许可证见 [vendor 说明](source/g6/vendor/README.md)。组合版本按 GPL-3.0 发布。
 
 **单插件版只需 `build-g6/lpz_framegen.elf` 和现有的电脑端字幕服务。** 已完成电脑端交叉编译和回环测试。PS5 上的实际显示、稳定性、音频、帧率和延迟均待验证。真机部署与测试需先获得机主明确许可。
 
@@ -27,20 +27,35 @@ G6_SUBS_DIR=../gta6-subs-ps5 ../gta6-subs-ps5/server/.venv/bin/python -Bu tests/
 
 - 分体与单插件各测 SDR 和 HDR，检查版本核验、SOLID / RAW / RLE、增量清除、超限、掉线、重连、停止与资源释放。
 - 单插件另测提前 400 ms 传输、到点发布、排队、换句复用、48 张瓦片加 4 个均衡器任务、开关切换、错误引用、截断、超前时间越界和切歌抢占。
-- 使用 `296aacf` 的 `Server._client` 在本机临时端口实测握手及校时。SDR、HDR 均得到 `HELLO.caps=95` 和 `DISPLAY.flags=6`。该服务端会用新连接替换当前客户端，因此不向正在使用的 47990 端口发起测试连接。
+- 使用 `dec397d` 的 `Server._client` 在本机临时端口实测握手及校时。单插件 SDR、HDR 均得到 `HELLO.caps=95` 和 `DISPLAY.flags=14`。该服务端会用新连接替换当前客户端，因此不向正在使用的 47990 端口发起测试连接。
 
-## 与 296aacf 服务端协作
+**本地验证结果（2026-12-18）** 交叉编译、GLSL / SPIR-V 检查、ISA 检查和三个 ELF 的 SHA-256 校验均通过。分体和单插件各自的 SDR、HDR 四项回环均通过。新增缩放测试用模拟歌曲驱动真实服务端和离屏 QML，右侧 SDR、左侧 HDR 均收到 `ease=2`，首帧与复用像素的换句均返回 SHOWN。测试按源画面透明度独立计算槽号，逐字节核对上传的映射表，并覆盖 52 条任务加映射表的上限和 15 张 SDR 瓦片占满一轮上传预算的情况。
+
+另用上游 `test_lyric_animation.py -k scale` 和本分支的 C / LLVM 合成代码离屏检查，4 项通过，覆盖左右进出、短句和能力回退、跨瓦片双线性过滤。下方真机记录来自此前的字幕版本，本分支尚未上机。
+
+## 与 dec397d 服务端协作
 
 | 功能 | 单插件版 | 分体诊断版 |
 | --- | --- | --- |
 | 定时图层 | 声明 `G6_CAP_PRESENT`，按 `present_at_us` 发布 | 不声明，服务端按即时模式下发 |
 | 歌词滚动 | `DISPLAY.flags & 2`，本地插值和裁剪 | 不声明，静态图层 |
 | 均衡器 | `DISPLAY.flags & 4`，本地绘制竖条 | 不声明，静态图层 |
+| 侧栏歌词整句缩放 | `DISPLAY.flags & 8`，结合歌词滚动能力启用 | 不声明，静态图层 |
 | 安全退出 | 停止内置上报端，保留 LPZ | 独立上报进程退出 |
 
-单插件在游戏版本核验通过后声明图层、电台、WAVES 和定时能力。音频设备打开成功才声明 AUDIO。声纹播放位置校正、配置热更新和路人匹配策略由原服务端提供。协议见 [G6SP](https://github.com/zeke-chin/gta6-subs-ps5/blob/296aacf4309c47c0313a9f73e5aebcbc2a37519c/protocol/PROTOCOL.md) 和 [OVERLAY 第 8 节](https://github.com/zeke-chin/gta6-subs-ps5/blob/296aacf4309c47c0313a9f73e5aebcbc2a37519c/docs/OVERLAY.md)。
+单插件在游戏版本核验通过后声明图层、电台、WAVES 和定时能力。音频设备打开成功才声明 AUDIO。声纹播放位置校正、配置热更新和路人匹配策略由原服务端提供。协议见 [G6SP](https://github.com/zeke-chin/gta6-subs-ps5/blob/dec397d07e0aa383c7e59ef51f6705b4810bfa0f/protocol/PROTOCOL.md) 和 [OVERLAY 第 7 至 9 节](https://github.com/zeke-chin/gta6-subs-ps5/blob/dec397d07e0aa383c7e59ef51f6705b4810bfa0f/docs/OVERLAY.md)。
 
 服务器可提前约 400 ms 下发图层。客户端先上传像素和任务表，按单调时钟到期后发布，最多再排一组。超过 2 秒的未来时间戳会被拒绝。立即生效的完整图层可抢占等待中的两组。歌词换句引用已显示的 `base_set` 时只更新任务表，含帧头共 80 字节，附均衡器时为 92 字节。每组最多 48 张像素瓦片，均衡器可额外使用 4 个无需像素的任务。
+
+## 整句缩放与任务表 ABI
+
+服务端仅在客户端同时声明歌词列和缩放能力、侧栏布局符合限制且未开启 `hud.reducedMotion` 时下发 `ease=2`（`G6_EASE_SIDE`）。歌词扩展沿用原来的三个保留字节。`geometry[0]` 为边距 `inset`，后两个字节是小端句末行掩码 `row_ends`，第 y 位表示第 y 行是句末。缺少缩放能力时仍可滚动，超出瓦片预算时回退静态显示。
+
+原文、译文和描边围绕同一侧边缘一起变换。上一句、当前句、下一句的比例分别为 60%、100%、66%。滚动、缩放和透明度共用 OutCubic 曲线，过渡时长取当前句可用时长的 42%，最长 300 ms。[采样代码](source/g6/vendor/ps5/overlay/lyric_scale.c) 对预乘颜色和 alpha 做跨瓦片双线性过滤，HDR 使用独立 alpha 平面。换句无需逐帧重传像素。
+
+- [生产端](source/g6/producer.c) 先按可见瓦片的槽号生成 16 行 × 8 列的映射表，再追加均衡器任务。`map[y * 8 + (x & 7)]` 为源瓦片槽号加一，零表示透明。均衡器的空任务不占像素槽。
+- [着色器](source/g6/vendor/ps5/overlay/subs_blend_cs.ll) 从同一帧对的锁存区读取 POST 和毫秒时钟（偏移 +4）。`bank = POST & 3` 选择三组任务表之一，`count = (POST >> 2) & 63` 包含均衡器任务。相对字幕区起点的字节偏移为 `joff = 65536 + bank * 2048`。缩放图层的 128 字节映射表紧跟最后一条任务，起点为 `joff + count * 32`，与像素所在的 bank 无关。
+- [上传端](source/g6/runtime.h) 一次上传任务记录和可选映射表。最大长度为 `(48 + 4) * 32 + 128 = 1792` 字节，低于 `G6_TABLE_STEP` 的 2048 字节，余量 256 字节。像素、任务表和映射表都经 `g6_upload` 走 LPZ 中转区。直接写入仅限 4 字节的 POST 和 CLOCK，DONE 由 GPU 回写。
 
 ## 配置和回退
 
@@ -56,7 +71,7 @@ G6_SUBS_DIR=../gta6-subs-ps5 ../gta6-subs-ps5/server/.venv/bin/python -Bu tests/
 1. [boot3](source/boot3/main.c) 在原有 10 个常量全匹配时统一预留。实验版额外 76 MiB，合计 236 MiB。引擎复核实际预算，扩展分配或映射失败时尝试按原尺寸重新分配。已划出的预算到游戏退出才归还。
 2. [布局](source/g6/layout.h) 用 12 MiB 保存程序、控制字、任务表和三组最多 48 个瓦片的图层。两张 32 MiB 副本用于隔离原始输入。每张真实帧复制 510 个 64 KiB 瓦片，30 帧每秒时读写合计约 1.87 GiB/s，未计同步和混合开销。原型以避免字幕参与运动估计为优先，额外延迟需要实测。
 3. [命令构建](source/mihawk/lsfg_build.h) 在真实帧菜单绘制后保存原始输入，用一次 8 字节 DMA 锁存字幕版本和动画时钟，绘制真实帧。XRS 采样干净副本，预测帧使用同一组版本和时间。动画时钟由 LPZ 控制线程约每 10 ms 更新一次。Sync 重写上一张预测帧时读取上一对的锁存值，仅在模式 4 且门控通过时重绘，避免重复叠加。
-4. [交接](source/g6/runtime.h) 每次控制循环最多传 256 KiB 像素。服务器不给出显存地址。三组任务表和三组像素缓冲分别选择，保护两个帧索引仍在引用的像素。发布控制字前以非阻塞方式复核版本。观察到 GPU 的真实帧合成完成标记后返回 SHOWN，时间戳取自控制线程的观察时间，不能等同于电视扫描时间。超时按丢弃处理，等清屏完成再复用缓冲。
+4. [交接](source/g6/runtime.h) 每次控制循环的像素和任务表合计最多上传 960 KiB（`G6_XFER`）。最后一批像素占满预算时，下一轮再上传任务表。服务器不给出显存地址。三组任务表和三组像素缓冲分别选择，保护两个帧索引仍在引用的像素。发布控制字前以非阻塞方式复核版本。观察到 GPU 的真实帧合成完成标记后返回 SHOWN，时间戳取自控制线程的观察时间，不能等同于电视扫描时间。超时按丢弃处理，等清屏完成再复用缓冲。
 
 ## 真机验收计划（未执行）
 
@@ -69,7 +84,7 @@ G6_SUBS_DIR=../gta6-subs-ps5 ../gta6-subs-ps5/server/.venv/bin/python -Bu tests/
 | SDR、HDR 分别冷启动，48 瓦片和超限 | 核对亮度、透明度、底行裁剪、完成标记和 ACK，超限应丢弃 |
 | 菜单开关、关闭插帧、切换引擎、重返 XRS | 旧图层不串用，关闭字幕不改变插帧设置，其他引擎无字幕写入 |
 | 断网、重连、重启分体报告端、暂停与恢复 | 清屏后按新会话恢复，检查音频、电台和 WAVES 时间戳，没有卡住的旧图层 |
-| 带歌词歌曲、连续换句、快速切台 | 对比目标时间与 SHOWN，检查滚动、裁剪、均衡器以及旧歌词是否残留，逐帧核对真实帧和预测帧 |
+| 左右侧栏、长句换行、连续换句、快速切台 | 核对上报日志的 `scale=1` 和服务端的 `stats.lyrics_scale`，对比目标时间与 SHOWN，逐帧检查真实帧和预测帧的整句进出、描边、裁剪、均衡器及残留，记录 GPU 帧耗时 |
 | 播放中及断线重试时创建停止标记 | 核对清屏、音频释放、服务端断开和插帧持续运行，重启游戏后可重新采集 |
 | 长时间驾驶和资源密集区 | 检查纹理加载、内存压力、漏帧和崩溃，若回退则停用字幕并保留对照日志 |
 
