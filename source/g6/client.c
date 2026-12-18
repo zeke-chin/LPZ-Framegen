@@ -7,7 +7,13 @@
 // explicitly releases it. A mode switch invalidates all previous output IDs.
 static atomic_uint output, game_pid;
 static atomic_int ready;
+#ifdef G6_EMBEDDED
+static const g6_picture *current;
+static pthread_t worker;
+static int started;
+#else
 static g6_picture packet;
+#endif
 static unsigned epoch;
 static uint64_t result;
 void g6_set_output(unsigned id, pid_t pid) {
@@ -18,12 +24,50 @@ unsigned g6_output(void) { return atomic_load(&output); }
 const g6_picture *g6_take(unsigned *id) {
     if (atomic_load(&ready) != 1) return NULL;
     *id = epoch;
+#ifdef G6_EMBEDDED
+    return current;
+#else
     return &packet;
+#endif
 }
 void g6_finish(uint64_t shown_us) {
     result = shown_us;
     atomic_store(&ready, 2);
 }
+#ifdef G6_EMBEDDED
+// Producer keeps its buffer immutable through completion. It can continue to
+// service audio/radio and check the stop file while the deadline approaches.
+void g6_offer(const g6_picture *pic, unsigned id) {
+    current = pic;
+    epoch = id;
+    atomic_store(&ready, 1);
+}
+int g6_collect(uint64_t *shown) {
+    if (atomic_load(&ready) != 2) return 0;
+    *shown = result;
+    atomic_store(&ready, 0);
+    return 1;
+}
+int g6_start(void) {
+    if (started) return 1;
+    // Initialize the SDK audio device on the LPZ control thread before any
+    // report thread starts. No renderer or network callback opens the device.
+    if (!g6_report_init()) return 0;
+    if (pthread_create(&worker, NULL, g6_report_thread, NULL)) {
+        g6_report_close();
+        return 0;
+    }
+    started = 1;
+    return 1;
+}
+void g6_shutdown(void) {
+    if (!started) return;
+    g6_set_output(0, 0);
+    g6_request_stop();
+    pthread_join(worker, NULL);
+    started = 0;
+}
+#else
 static int post(unsigned id, uint64_t *shown) {
     epoch = id;
     atomic_store(&ready, 1);
@@ -37,16 +81,6 @@ static int post(unsigned id, uint64_t *shown) {
     }
     return -1;
 }
-#ifdef G6_EMBEDDED
-int g6_submit(const g6_picture *pic, unsigned id, uint64_t *shown) {
-    if (atomic_load(&ready) == 1 || id != g6_output() || !id || !g6_valid(&pic->h)) return -1;
-    packet.h = pic->h;
-    __builtin_memcpy(packet.pixels, pic->pixels, pic->h.count * OVL_TILE_BYTES);
-    if (id & 2) __builtin_memcpy(packet.pixels + G6_CAPACITY * OVL_TILE_TEXELS, pic->pixels + G6_CAPACITY * OVL_TILE_TEXELS, pic->h.count * OVL_TILE_TEXELS);
-    return post(id, shown);
-}
-extern void *g6_report_thread(void *);
-#else
 static void *receiver(void *arg) {
     (void)arg;
     int l = socket(AF_INET, SOCK_STREAM, 0), one = 1;
@@ -77,17 +111,12 @@ static void *receiver(void *arg) {
         }
     }
 }
-#endif
 int g6_start(void) {
     static int started;
     if (started) return 1;
     pthread_t thread;
-#ifdef G6_EMBEDDED
-    void *(*entry)(void *) = g6_report_thread;
-#else
-    void *(*entry)(void *) = receiver;
-#endif
-    if (pthread_create(&thread, NULL, entry, NULL)) return 0;
+    if (pthread_create(&thread, NULL, receiver, NULL)) return 0;
     pthread_detach(thread);
     return started = 1;
 }
+#endif

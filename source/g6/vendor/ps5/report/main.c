@@ -1,4 +1,4 @@
-/* LPZ adaptation of gta6-subs-ps5 f3a7e4a. No game patches or loader.
+/* LPZ adaptation of gta6-subs-ps5 296aacf. No game patches or loader.
  * SPDX-License-Identifier: GPL-3.0-only */
 #include "audio.h"
 #include "game.h"
@@ -11,33 +11,58 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <pthread.h>
+#include <stdatomic.h>
+#include "client.h"
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifndef LOCK_PORT
 #define LOCK_PORT   47993           /* bound on 127.0.0.1 while running: a second copy exits */
+#endif
 #define SERVER_TXT  G6_ROOT "/server.txt"
+
+static int lock_fd = -1;
+static net_opts options;
+static atomic_int quit;
+int g6_stopping(void) { return atomic_load(&quit); }
+void g6_request_stop(void) { atomic_store(&quit, 1); }
+
+// Only the owner consumes the marker. The report thread checks it at safe
+// points and releases capture before dropping the single-instance lock.
+static int stopping(void) {
+    static uint64_t next_check;
+    if (quit) return 1;
+    uint64_t t = now_ms();
+    if (t >= next_check) {
+        next_check = t + 200;
+        if (!unlink(G6_ROOT "/stop")) g6_request_stop();
+    }
+    return quit;
+}
 
 static int single_instance(void) {
     int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    if (fd < 0) return -1;
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;
     a.sin_port = htons(LOCK_PORT);
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    return fd >= 0 && !bind(fd, (struct sockaddr *)&a, sizeof a) && !listen(fd, 1) ? 0 : -1;
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, 1)) { close(fd); return -1; }
+    lock_fd = fd;
+    return 0;
 }
 
 static int alive(void) { return game_active(g_pid); }
 
 static void send_display(const g6_display *d) {
     net_send(G6_DISPLAY, d, sizeof *d, 0);
-    lg("display %ux%u %s%s max_tiles=%u", d->width, d->height, d->hdr ? "HDR" : "SDR",
-       d->flags ? " (guessed)" : "", d->max_tiles);
+    lg("display %ux%u %s max_tiles=%u lyrics=%u eq=%u", d->width, d->height, d->hdr ? "HDR" : "SDR",
+       d->max_tiles, !!(d->flags & G6_DISPLAY_LYRICS), !!(d->flags & G6_DISPLAY_EQ));
 }
 
 static void memory_session(void) {
@@ -49,7 +74,7 @@ static void memory_session(void) {
     uint64_t t_init = 0;
     g6_display display = {0};
 
-    for (;;) {
+    while (!stopping()) {
         uint64_t t = now_ms();
         if (t - t_alive >= 100) { t_alive = t; if (!alive()) break; }
         uint8_t hdr = 0;
@@ -66,7 +91,7 @@ static void memory_session(void) {
         }
         if (!reporting) {
             net_game(GAME_VERIFIED);
-            if (audio_start(g_pid)) net_log("audio: cannot start capture thread");
+            if ((options.caps & G6_CAP_AUDIO) && audio_start(g_pid)) net_log("audio: cannot start capture thread");
             reporting = 1;
         }
         if (!net_connected()) { usleep(50000); continue; }
@@ -80,7 +105,7 @@ static void memory_session(void) {
             uint32_t connection = net_generation();
             if (gen != connection || capacity != display.max_tiles || (capacity && hdr != display.hdr) ||
                 t - t_disp >= 5000) {
-                g6_display next = {3840, 2160, hdr, 7, capacity, 0};
+                g6_display next = {3840, 2160, hdr, 7, capacity, overlay_display_flags()};
                 if (gen != connection || memcmp(&next, &display, sizeof next)) send_display(&next);
                 display = next;
                 gen = connection;
@@ -109,10 +134,11 @@ static void memory_session(void) {
                         (unsigned long long)(ns->recv_bytes >> 10), ns->rtt_us, g_layer.sets, g_layer.dropped);
             }
         }
-        usleep(10000);
+        usleep(overlay_staged() ? 2000 : 10000);
     }
     overlay_stop();
     if (display.max_tiles && net_connected()) {
+        display.flags = 0;
         display.max_tiles = 0;
         send_display(&display);
     }
@@ -122,7 +148,7 @@ static void session(void) {
     uint64_t start = now_ms();
     enum game_build build;
     do {
-        if (!alive()) return;
+        if (!alive() || stopping()) return;
         g_base = eboot_base(g_pid);
         build = game_verify(g_pid, g_base);
         if (build != GAME_UNKNOWN) break;
@@ -133,10 +159,10 @@ static void session(void) {
         memory_session();
     } else {
         net_game(build);
-        if (audio_start(g_pid)) net_log("audio: cannot start capture thread");
+        if ((options.caps & G6_CAP_AUDIO) && audio_start(g_pid)) net_log("audio: cannot start capture thread");
         net_log("game pid %d: %s, audio only", (int)g_pid,
                 build == GAME_UNKNOWN ? "cannot read build signatures" : "base or build signatures do not match");
-        while (alive()) usleep(100000);
+        while (!stopping() && alive()) usleep(100000);
     }
     audio_stop();
     net_game(GAME_IDLE);
@@ -144,42 +170,56 @@ static void session(void) {
     net_log("game closed");
 }
 
-#ifdef G6_EMBEDDED
-static int run_report(void) {
-#else
-int main(void) {
-#endif
-    net_opts o;
-    if (single_instance()) {
-        notify("已经在运行了");
-        return 0;
-    }
-    mkdir(G6_ROOT, 0777);
-    log_open(G6_ROOT "/report.log");
-    lg("g6-report " G6_VERSION " pid %d", (int)getpid());
+void g6_report_close(void) {
+    audio_stop();
+    audio_close();
+    net_stop();
+    lg("stopped: capture released");
 #ifndef G6_EMBEDDED
-    FILE *pf = fopen(G6_ROOT "/report-pid.txt", "w");   /* the loader names every payload payload.elf: tools/ps5.sh stops this pid */
-    if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
+    unlink(G6_ROOT "/report-pid.txt");
 #endif
-    if (net_read_server(SERVER_TXT, &o)) {
-        notify("请在 %s 写上服务端地址（例如 192.168.1.10 或 192.168.1.10:%d）", SERVER_TXT, G6SP_PORT);
-        return 1;
-    }
-    o.caps = G6_CAP_RADIO | G6_CAP_WAVES | G6_CAP_LAYER | G6_CAP_AUDIO;
-    net_start(&o);
-    lg("v" G6_VERSION " 已启动，服务端 %s:%u", o.host, o.port);
-    for (;;) {
-        pid_t pid = find_gta();
-        if (pid > 0) { g_pid = pid; session(); g_pid = 0; }
-        sleep(1);
-    }
-    return 0;
+    if (lock_fd >= 0) close(lock_fd);
+    lock_fd = -1;
 }
 
+int g6_report_init(void) {
+    if (single_instance()) return 0;
+    mkdir(G6_ROOT, 0777);
+    log_open(G6_ROOT "/report.log");
+    if (net_read_server(SERVER_TXT, &options)) {
+        lg("invalid or missing server.txt");
+        g6_report_close();
+        return 0;
+    }
+    unlink(G6_ROOT "/stop");
+    options.caps = G6_CAP_RADIO | G6_CAP_WAVES | G6_CAP_LAYER;
 #ifdef G6_EMBEDDED
+    options.caps |= G6_CAP_PRESENT;
+#else
+    FILE *pf = fopen(G6_ROOT "/report-pid.txt", "w");
+    if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
+#endif
+    if (!audio_init()) options.caps |= G6_CAP_AUDIO;
+    else lg("audio unavailable, continuing with radio and waves");
+    return 1;
+}
+
 void *g6_report_thread(void *arg) {
     (void)arg;
-    run_report();
+    if (net_start(&options)) g6_request_stop();
+    while (!stopping()) {
+        pid_t pid = find_gta();
+        if (pid > 0) { g_pid = pid; session(); g_pid = 0; }
+        for (int i = 0; i < 5 && !stopping(); i++) usleep(200000);
+    }
+    g6_report_close();
     return NULL;
+}
+
+#ifndef G6_EMBEDDED
+int main(void) {
+    if (!g6_report_init()) return 1;
+    g6_report_thread(NULL);
+    return 0;
 }
 #endif

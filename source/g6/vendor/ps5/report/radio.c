@@ -34,12 +34,18 @@
 static uint64_t g_obj;
 static uint64_t g_list[ST_MAX];          /* station pointers, refreshed with the voiced array */
 static uint32_t g_nst;
-static struct { uint64_t obj; uint32_t ctx, take, start; } g_vseen[8];   /* voice-over start clock, as first seen */
+/* A missing sample can be a failed read. Measure gaps on the pausable game clock. */
+#define VOICE_GAP_MS 350u
+typedef struct { uint64_t obj; uint32_t ctx, take, start, last; } voice_seen;
+static voice_seen g_vseen[ACT_MAX];
+static uint64_t g_voice_station;
+static uint32_t g_prev_clock;
 
 int radio_init(void) {
     g_obj = rq(g_base + OBJ_RVA);
     uint32_t c = g_obj ? rdw(g_obj + O_COUNT) : 0;
     memset(g_vseen, 0, sizeof g_vseen);
+    g_voice_station = 0;
     g_nst = 0;
     return g_obj && c && c <= ST_MAX ? 0 : -1;
 }
@@ -84,6 +90,26 @@ static int station_slot(uint64_t sp, uint32_t clock, uint32_t *clip, uint32_t *p
     return have;
 }
 
+static uint32_t voice_position(uint64_t obj, uint32_t ctx, uint32_t take, uint32_t dur, uint32_t clock) {
+    voice_seen *oldest = g_vseen;
+    for (unsigned i = 0; i < ACT_MAX; i++) {
+        voice_seen *v = &g_vseen[i];
+        if (v->obj == obj) {
+            /* A long polling interval alone is not evidence of replay. Require an
+             * intervening snapshot without this object before discarding its start. */
+            int missing = v->last != g_prev_clock;
+            if (v->ctx != ctx || v->take != take ||
+                (missing && (clock - v->last > VOICE_GAP_MS || g_prev_clock - v->start >= dur)))
+                *v = (voice_seen){obj, ctx, take, clock, clock};
+            v->last = clock;
+            return clock - v->start;
+        }
+        if (!v->obj || (oldest->obj && v->last < oldest->last)) oldest = v;
+    }
+    *oldest = (voice_seen){obj, ctx, take, clock, clock};
+    return 0;
+}
+
 /* the player's station: the newest playing slot, and every DJ voice-over playing over it */
 static void player(radio_msg *m, uint64_t cur, uint32_t clock, int gst) {
     static uint8_t st[ST_ALIST + 8 * ACT_MAX], ob[OB_N];
@@ -105,16 +131,7 @@ static void player(radio_msg *m, uint64_t cur, uint32_t clock, int gst) {
             best_start = s0; have_music = 1; m_clip = u32at(rec, 8); m_pos = clock - s0;
         } else if (vt == VT_VOICE) {
             uint32_t ctx = u32at(ob, 0x114), take = u32at(ob, 0x11C), dur = u32at(ob, 0x124);
-            int slot = -1, free_slot = -1;
-            for (int i = 0; i < 8; i++) {
-                if (g_vseen[i].obj == o && g_vseen[i].ctx == ctx && g_vseen[i].take == take) slot = i;
-                if (free_slot < 0 && (!g_vseen[i].obj || clock - g_vseen[i].start > 120000)) free_slot = i;
-            }
-            if (slot < 0) {
-                slot = free_slot >= 0 ? free_slot : 0;
-                g_vseen[slot].obj = o; g_vseen[slot].ctx = ctx; g_vseen[slot].take = take; g_vseen[slot].start = clock;
-            }
-            uint32_t pos = clock - g_vseen[slot].start;
+            uint32_t pos = voice_position(o, ctx, take, dur, clock);
             if (pos > dur + 1500) continue;
             g6_radio_item *it = add(m);
             if (!it) continue;
@@ -122,6 +139,7 @@ static void player(radio_msg *m, uint64_t cur, uint32_t clock, int gst) {
             it->ctx = ctx; it->take = take; it->dur_ms = dur; it->pos_ms = pos;
         }
     }
+    g_prev_clock = clock;
     if (have_music) {
         g6_radio_item *it = add(m);
         if (it) {
@@ -183,8 +201,13 @@ uint32_t radio_read(radio_msg *m, int with_nearby) {
     m->h.station = -1;
     if (!g_nst) stations_refresh();
     uint64_t cur = rq(g_obj + O_CUR);
-    rd(g_obj + O_ON, &on, 1);
-    uint32_t clock = rdw(g_obj + O_CLOCK);
+    uint32_t clock;
+    if (rd(g_obj + O_ON, &on, 1) || rd(g_obj + O_CLOCK, &clock, sizeof clock)) return sizeof m->h;
+    if (!on || (cur && cur != g_voice_station) || clock < g_prev_clock) {
+        memset(g_vseen, 0, sizeof g_vseen);
+        g_voice_station = on ? cur : 0;
+        g_prev_clock = clock;
+    }
     m->h.clock_ms = clock;
     m->h.n_stations = (uint16_t)g_nst;
     if (on && cur) {

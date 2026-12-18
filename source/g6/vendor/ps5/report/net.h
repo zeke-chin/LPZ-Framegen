@@ -21,7 +21,10 @@ extern layer_store g_layer;   /* guarded by net_layer_lock / unlock */
 
 /* reads "a.b.c.d" or "a.b.c.d:port" (IPv4 only, no host names) from the first non-comment line; 0 = ok */
 int net_read_server(const char *path, net_opts *o);
-void net_start(const net_opts *o);
+int net_start(const net_opts *o);
+void net_stop(void);
+/* 1 holds the layer lock for publication. 0 retries later, -1 means superseded. */
+int net_claim(uint32_t version);
 void net_game(enum game_build build);   /* sends a fresh HELLO, also remembered across reconnects */
 int net_connected(void);
 /* bumps on every new connection, so the reporters can resend DISPLAY */

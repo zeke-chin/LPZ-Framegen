@@ -4,6 +4,11 @@
 #include "../shared/pool_constants.h"
 #include "budget.h"
 #include "pump.h"
+#ifdef G6_EMBEDDED
+// Publication uses trylock, never waits for the report producer.
+int net_claim(uint32_t version);
+void net_layer_unlock(void);
+#endif
 
 static g6_pump g6_tx;
 static unsigned g6_epoch;
@@ -56,26 +61,40 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
         if (pic) g6_finish(0);
         return;
     }
-    if ((!g6_enabled && g6_output()) || g6_resume) {
+    int enabled = g6_enabled;
+#ifdef G6_EMBEDDED
+    enabled = enabled && !g6_stopping();
+#endif
+    if ((!enabled && g6_output()) || g6_resume) {
         g6_resume = 0;
         g6_set_output(0, 0);
         // Wait for the clear to retire before reusing a bank on re-enable.
         g6_clear = ((++g6_tx.serial & 0xffffffu) << 8) | 3u;
         if (g6_write(pid, G6_POST, &g6_clear, sizeof g6_clear)) goto fail;
-        g6_tx.pending = 0;
-        g6_tx.step = 0;
+        // A clear can retire on just one index. Keep backing[] until the
+        // other index no longer references its previous Sync picture.
+        g6_tx.pending = g6_tx.step = 0;
+#ifdef G6_EMBEDDED
+        g6_tx.staged = g6_tx.animated = g6_tx.set_id = g6_tx.last_pixels = 0;
+#endif
     }
-    if (g6_clear && g6_enabled) {
+    if (g6_clear && enabled) {
         unsigned clear_done[2];
         if (pic) { g6_finish(0); return; }
         if (fg_stopped(pid) || g6_read(pid, g6_base + G6_DONE, clear_done, sizeof clear_done)) goto fail;
         if (!g6_seen(g6_clear, clear_done)) return;
         g6_clear = 0;
     }
-    if (g6_enabled && !g6_output()) {
+    if (enabled && !g6_output()) {
         if (fg_stopped(pid) || !g6_start()) goto fail;
         g6_set_output((++g6_epoch << 2) | (g_hdr << 1) | 1, pid);
     }
+#ifdef G6_EMBEDDED
+    // The solo DMA samples this clock with POST. Both generated passes
+    // read that same pair, including a later Sync rewrite.
+    uint32_t clock_ms = (uint32_t)(us / 1000);
+    if (g6_tx.animated && g6_write(pid, G6_CLOCK, &clock_ms, 4)) goto fail;
+#endif
     if (!pic) return;
     if (!id || id != g6_output()) { g6_finish(0); return; }
     unsigned done[2];
@@ -83,18 +102,38 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
     if (g6_tx.pending) {
         if (g6_seen(g6_tx.token, done)) {
             g6_tx.pending = 0;
+#ifdef G6_EMBEDDED
+            g6_tx.set_id = pic->set_id;
+            g6_tx.last_pixels = g6_tx.pixel_bank;
+#endif
             g6_finish(us);
         } else if (us - g6_tx.started > 550000) goto late;
         return;
     }
+    unsigned count = pic->h.count, njobs = count;
+    unsigned bytes = count * (OVL_TILE_BYTES + (g_hdr ? OVL_TILE_TEXELS : 0));
+#ifdef G6_EMBEDDED
+    if (count > G6_CAPACITY || pic->njobs < count || pic->njobs > G6_MAX_JOBS) goto fail;
+    njobs = pic->njobs;
+    if (pic->reuse) bytes = 0;
+    if (g6_tx.staged) goto publish;
+#else
+    if (!g6_valid(&pic->h)) goto fail;
+#endif
     if (!g6_tx.step) {
-        if (!g6_valid(&pic->h)) goto fail;
         g6_tx.started = us;
         g6_tx.bank = g6_free_bank(done);
         if (g6_tx.bank >= G6_BANKS) goto fail;
+#ifdef G6_EMBEDDED
+        if (pic->reuse && g6_tx.set_id != pic->reuse) { g6_finish(0); return; }
+        g6_tx.pixel_bank = pic->reuse ? g6_tx.last_pixels : g6_free_pixels(&g6_tx, done);
+        if (g6_tx.pixel_bank >= G6_BANKS) goto fail;
+#endif
     }
-    unsigned b = g6_tx.bank, count = pic->h.count;
-    unsigned bytes = count * (OVL_TILE_BYTES + (g_hdr ? OVL_TILE_TEXELS : 0));
+    unsigned b = g6_tx.bank;
+#ifdef G6_EMBEDDED
+    b = g6_tx.pixel_bank;
+#endif
     if (us - g6_tx.started > 550000) goto late;
     if (g6_tx.step < bytes) {
         unsigned off = g6_tx.step;
@@ -107,11 +146,42 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
         g6_tx.step += n;
         if (g6_tx.step < bytes) return;
     }
-    ovl_job jobs[G6_CAPACITY];
+    ovl_job jobs[G6_MAX_JOBS];
+#ifdef G6_EMBEDDED
+    memcpy(jobs, pic->jobs, njobs * sizeof *jobs);
+    for (unsigned j = 0; j < count; ++j) {
+        jobs[j].col_off += g6_pixels(b);
+        if (g_hdr) jobs[j].alpha_off += g6_pixels(b);
+    }
+    g6_tx.backing[g6_tx.bank] = b;
+#else
     g6_jobs(jobs, &pic->h, b, g_hdr);
-    if (count && g6_write(pid, g6_table(b), jobs, count * sizeof *jobs)) goto fail;
-    g6_tx.token = g6_next_token(&g6_tx, count, done);
+#endif
+    if (njobs && g6_write(pid, g6_table(g6_tx.bank), jobs, njobs * sizeof *jobs)) goto fail;
+    g6_tx.token = g6_next_token(&g6_tx, njobs, done);
+#ifdef G6_EMBEDDED
+    g6_tx.staged = 1;
+publish:
+    // A new immediate full set, disconnect or song change cancels staged
+    // content. Only hold the layer lock for final publication, never for DMA.
+    switch (net_claim(pic->version)) {
+    case 0: return;
+    case -1:
+        g6_tx.staged = g6_tx.step = 0;
+        g6_finish(0);
+        return;
+    }
+    if (us < pic->due) { net_layer_unlock(); return; }
+    int failed = (pic->animated && !g6_tx.animated && g6_write(pid, G6_CLOCK, &clock_ms, 4)) ||
+                 g6_write(pid, G6_POST, &g6_tx.token, 4);
+    net_layer_unlock();
+    if (failed) goto fail;
+    g6_tx.animated = pic->animated;
+    g6_tx.staged = 0;
+#else
     if (g6_write(pid, G6_POST, &g6_tx.token, 4)) goto fail;
+#endif
+    g6_tx.started = us;
     g6_tx.pending = 1;
     g6_tx.step = 0;
     return;

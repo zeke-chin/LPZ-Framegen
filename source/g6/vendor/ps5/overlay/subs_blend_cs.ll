@@ -15,12 +15,12 @@
 ; Arguments (user SGPRs; the calling convention leaves s0:s1 to the driver, so the first inreg argument is s2):
 ;   s2..s5   V# of the GPU block (job tables, colour and alpha tiles)    COMPUTE_USER_DATA_2..5
 ;   s6..s9   V# of the destination (one display buffer, 510 tiles)      COMPUTE_USER_DATA_6..9
-;   s10      LPZ latch offset in the GPU block              COMPUTE_USER_DATA_10
-;   s11      LPZ mid-list flag                                         COMPUTE_USER_DATA_11
+;   s10      LPZ pair latch offset                 COMPUTE_USER_DATA_10
+;   s11      XRS Sync mid-list flag                                         COMPUTE_USER_DATA_11
 ;   s12      the workgroup id X (TGID_X_EN, after the 12 user SGPRs)
 ;   v0       the thread id X (0..255; COMPUTE_NUM_THREAD_X = 256)
 ; Job record (gpu_blend.h GpuJob, 32 bytes): +0 tile byte offset in the destination, +4 opacity k (1..256), +8 colour
-; tile offset in the GPU block, +12 alpha tile offset in the GPU block (HDR), +16 flags (bit 0 HDR), +20..31 reserved.
+; tile offset in the GPU block, +12 alpha tile offset in the GPU block (HDR), +16 flags (bit 0 HDR), +20..31 motion (lyrics_math.c).
 ;
 ; Each thread blends 4 consecutive texels 16 times: texel i = it * 1024 + tid * 4, so a wave touches 512 contiguous
 ; bytes per access. Everything read from the GPU block is loaded with GLC | DLC (aux 5): the CPU rewrites the job
@@ -31,6 +31,8 @@
 
 target triple = "amdgcn-mesa-mesa3d"
 
+declare i32 @g6_motion(i32, i32, i32, i32, i32)
+declare i32 @g6_destination(i32, i32, i32, i32)
 declare i32 @g6_blend_sdr(i32, i32, i32)
 declare i32 @g6_blend_hdr(i32, i32, i32, i32)
 
@@ -38,16 +40,35 @@ declare <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32>, i32, i32, i32 im
 declare i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32>, i32, i32, i32 immarg)
 declare void @llvm.amdgcn.raw.buffer.store.v4i32(<4 x i32>, <4 x i32>, i32, i32, i32 immarg)
 
-define amdgpu_cs void @main(<4 x i32> inreg %blk, <4 x i32> inreg %dst, i32 inreg %joff, i32 inreg %njobs,
+declare void @g6_draw_equalizer(<4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, i32, i32)
+
+define <4 x i32> @eq_read(<4 x i32> %b, i32 %off) alwaysinline {
+  %v = call <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32> %b, i32 %off, i32 0, i32 0)
+  ret <4 x i32> %v
+}
+define <4 x i32> @eq_source(<4 x i32> %b, i32 %off) alwaysinline {
+  %v = call <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32> %b, i32 %off, i32 0, i32 5)
+  ret <4 x i32> %v
+}
+define i32 @eq_alpha(<4 x i32> %b, i32 %off) alwaysinline {
+  %v = call i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32> %b, i32 %off, i32 0, i32 5)
+  ret i32 %v
+}
+define void @eq_write(<4 x i32> %b, i32 %off, <4 x i32> %v) alwaysinline {
+  call void @llvm.amdgcn.raw.buffer.store.v4i32(<4 x i32> %v, <4 x i32> %b, i32 %off, i32 0, i32 0)
+  ret void
+}
+
+define amdgpu_cs void @main(<4 x i32> inreg %blk, <4 x i32> inreg %dst, i32 inreg %latch, i32 inreg %is_mid,
                             i32 inreg %tg, i32 %tid) #0 {
 entry:
   ; LPZ: the solo list latches a single immutable bank for each pair.
-  %token = call i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32> %blk, i32 %joff, i32 0, i32 5)
+  %token = call i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32> %blk, i32 %latch, i32 0, i32 5)
   %bank = and i32 %token, 3
   %bank_ok = icmp ult i32 %bank, 3
   %packed = lshr i32 %token, 2
   %count = and i32 %packed, 63
-  %in_range = icmp ult i32 %count, 49
+  %in_range = icmp ult i32 %count, 53
   %valid = and i1 %bank_ok, %in_range
   %job_ok = icmp ult i32 %tg, %count
   %live = and i1 %valid, %job_ok
@@ -57,23 +78,39 @@ entry:
   %mid = icmp eq i32 %mode, 4
   %passed = icmp eq i32 %gate, 1
   %rewrite = and i1 %mid, %passed
-  %regular = icmp eq i32 %njobs, 0
+  %regular = icmp eq i32 %is_mid, 0
   %draw = or i1 %regular, %rewrite
   %tg_ok = and i1 %live, %draw
   %stride = shl i32 %bank, 11
-  %table = add i32 %stride, 65536
+  %joff = add i32 %stride, 65536
+  %time_off = add i32 %latch, 4
+  %flip = call i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32> %blk, i32 %time_off, i32 0, i32 5)
   %tid_ok = icmp ult i32 %tid, 256
   %ok = and i1 %tg_ok, %tid_ok
   br i1 %ok, label %job, label %done
 
 job:
   %jrec = shl i32 %tg, 5
-  %jp = add i32 %table, %jrec
+  %jp = add i32 %joff, %jrec
   %j0 = call <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32> %blk, i32 %jp, i32 0, i32 5)
   %jp16 = add i32 %jp, 16
-  %flags = call i32 @llvm.amdgcn.raw.buffer.load.i32(<4 x i32> %blk, i32 %jp16, i32 0, i32 5)
+  %j1 = call <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32> %blk, i32 %jp16, i32 0, i32 5)
+  %flags = extractelement <4 x i32> %j1, i32 0
+  %start = extractelement <4 x i32> %j1, i32 1
+  %ends = extractelement <4 x i32> %j1, i32 2
+  %clip = extractelement <4 x i32> %j1, i32 3
   %dst_off = extractelement <4 x i32> %j0, i32 0
-  %k = extractelement <4 x i32> %j0, i32 1
+  %base_k = extractelement <4 x i32> %j0, i32 1
+  %has_eq = icmp ugt i32 %base_k, 511
+  br i1 %has_eq, label %equalizer, label %tiles
+
+equalizer:
+  call void @g6_draw_equalizer(<4 x i32> %blk, <4 x i32> %dst, <4 x i32> %j0, <4 x i32> %j1, i32 %flip, i32 %tid)
+  br label %done
+
+tiles:
+  %motion = call i32 @g6_motion(i32 %flags, i32 %start, i32 %ends, i32 %flip, i32 %base_k)
+  %k = lshr i32 %motion, 16
   %col_off = extractelement <4 x i32> %j0, i32 2
   %al_off = extractelement <4 x i32> %j0, i32 3
   %tbytes = shl i32 %tid, 4
@@ -83,10 +120,14 @@ job:
   br i1 %hdr, label %hdr_loop, label %sdr_loop
 
 sdr_loop:
-  %si = phi i32 [ 0, %job ], [ %si_next, %sdr_loop ]
+  %si = phi i32 [ 0, %tiles ], [ %si_next, %sdr_next ]
   %s_row = shl i32 %si, 12
   %s_off = add i32 %s_row, %tbytes
-  %s_doff = add i32 %dst_off, %s_off
+  %s_doff = call i32 @g6_destination(i32 %dst_off, i32 %s_off, i32 %motion, i32 %clip)
+  %s_visible = icmp ne i32 %s_doff, -1
+  br i1 %s_visible, label %sdr_blend, label %sdr_next
+
+sdr_blend:
   %s_soff = add i32 %col_off, %s_off
   %s_dv = call <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32> %dst, i32 %s_doff, i32 0, i32 0)
   %s_sv = call <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32> %blk, i32 %s_soff, i32 0, i32 5)
@@ -107,17 +148,24 @@ sdr_loop:
   %s_v2 = insertelement <4 x i32> %s_v1, i32 %s_o2, i32 2
   %s_v3 = insertelement <4 x i32> %s_v2, i32 %s_o3, i32 3
   call void @llvm.amdgcn.raw.buffer.store.v4i32(<4 x i32> %s_v3, <4 x i32> %dst, i32 %s_doff, i32 0, i32 0)
+  br label %sdr_next
+
+sdr_next:
   %si_next = add i32 %si, 1
   %s_more = icmp ult i32 %si_next, 16
   br i1 %s_more, label %sdr_loop, label %done
 
 hdr_loop:
-  %hi = phi i32 [ 0, %job ], [ %hi_next, %hdr_loop ]
+  %hi = phi i32 [ 0, %tiles ], [ %hi_next, %hdr_next ]
   %h_row = shl i32 %hi, 12
   %h_off = add i32 %h_row, %tbytes
   %h_arow = shl i32 %hi, 10
   %h_aoff = add i32 %h_arow, %abytes
-  %h_doff = add i32 %dst_off, %h_off
+  %h_doff = call i32 @g6_destination(i32 %dst_off, i32 %h_off, i32 %motion, i32 %clip)
+  %h_visible = icmp ne i32 %h_doff, -1
+  br i1 %h_visible, label %hdr_blend, label %hdr_next
+
+hdr_blend:
   %h_soff = add i32 %col_off, %h_off
   %h_aoff2 = add i32 %al_off, %h_aoff
   %h_dv = call <4 x i32> @llvm.amdgcn.raw.buffer.load.v4i32(<4 x i32> %dst, i32 %h_doff, i32 0, i32 0)
@@ -143,6 +191,9 @@ hdr_loop:
   %h_v2 = insertelement <4 x i32> %h_v1, i32 %h_o2, i32 2
   %h_v3 = insertelement <4 x i32> %h_v2, i32 %h_o3, i32 3
   call void @llvm.amdgcn.raw.buffer.store.v4i32(<4 x i32> %h_v3, <4 x i32> %dst, i32 %h_doff, i32 0, i32 0)
+  br label %hdr_next
+
+hdr_next:
   %hi_next = add i32 %hi, 1
   %h_more = icmp ult i32 %hi_next, 16
   br i1 %h_more, label %hdr_loop, label %done

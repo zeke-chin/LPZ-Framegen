@@ -4,7 +4,9 @@
 
 #include <stdint.h>
 
+#ifndef G6_ROOT
 #define G6_ROOT    "/data/gta6-subs-ps5"
+#endif
 #define G6_VERSION "0.1.0"
 
 uint64_t now_us(void);

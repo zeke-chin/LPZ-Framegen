@@ -24,12 +24,12 @@ static uint32_t *g6_copy(uint32_t *w, uint64_t src, uint64_t dst, unsigned bytes
 enum g6_pass { G6_REAL, G6_PREDICTED, G6_MID };
 static uint32_t *g6_draw(uint32_t *w, enum g6_pass pass, int k, uint64_t dst,
                          uint64_t ui, uint64_t mark, uint32_t val) {
-    uint32_t latch = G6_LATCH + 4 * k;
+    uint32_t latch = G6_LATCH + 8 * k;
     w = barrier(w, mark, val++);
     if (pass == G6_REAL) {
         // XRS must sample the original image even after the real flip.
         w = g6_copy(w, dst, g6_history(k), G6_SURFACE_BYTES);
-        w = g6_copy(w, g6_base + G6_POST, g6_base + latch, 4);
+        w = g6_copy(w, g6_base + G6_POST, g6_base + latch, 8);
     }
     if (pass == G6_MID)
         w = g6_copy(w, ui + 407 * 4, g6_base + G6_GATE, 8);
@@ -42,7 +42,7 @@ static uint32_t *g6_draw(uint32_t *w, enum g6_pass pass, int k, uint64_t dst,
     w = sh(w, 0xb830, 2, code);
     w = sh(w, 0xb848, 2, res);
     w = sh(w, 0xb900, 12, user);
-    w[0] = 0xc0031500u; w[1] = G6_CAPACITY; w[2] = 1; w[3] = 1; w[4] = 0x8041;
+    w[0] = 0xc0031500u; w[1] = G6_MAX_JOBS; w[2] = 1; w[3] = 1; w[4] = 0x8041;
     w[5] = 0xc0004600u; w[6] = 0x407;
     w = barrier(w + 7, mark, val++);
     if (pass == G6_REAL)

@@ -3,7 +3,8 @@
 #include "client.h"
 #include <unistd.h>
 #ifdef G6_EMBEDDED
-int g6_submit(const g6_picture *pic, unsigned id, uint64_t *shown);
+void g6_offer(const g6_picture *pic, unsigned id);
+int g6_collect(uint64_t *shown);
 #else
 #include <arpa/inet.h>
 #include <sys/socket.h>

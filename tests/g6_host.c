@@ -27,7 +27,7 @@ static uint64_t g_game[] = {0x100000000ull, 0x102000000ull};
 static uint64_t g_gen = 0x104000000ull, g_gen2 = 0x106000000ull;
 static struct mh_state { int stage, pipe_kind, ex_order, fmt; uint64_t va, size; } state;
 static int ex_mode(unsigned k) { return k == 10 ? 2 : 0; }
-static int fg_stopped(pid_t pid) { return pid != g_pid; }
+static int fg_stopped(pid_t pid) { return pid != 42; }
 static uint32_t *sh(uint32_t *w, uint32_t reg, int n, const uint32_t *v) {
     *w++ = 0xc0007600 | (n << 16); *w++ = (reg - 0xb000) / 4;
     memcpy(w, v, n * 4);
@@ -42,13 +42,21 @@ static uint32_t *barrier(uint32_t *w, uint64_t mark, uint32_t val) {
 static uint32_t memory[G6_CLEAN / 4];
 static uint64_t tail;
 static int kernel_proc_copyin(pid_t pid, const void *src, uint64_t a, size_t n) {
-    assert(pid == g_pid && a >= tail && n <= sizeof memory && a-tail <= sizeof memory-n);
+    assert(pid == 42 && a >= tail && n <= sizeof memory && a-tail <= sizeof memory-n);
+#ifdef G6_EMBEDDED
+    if (a >= tail + G6_PIXELS) {
+        unsigned id;
+        const g6_picture *pic = g6_take(&id);
+        assert(pic && !pic->reuse);
+        if (pic->set_id == 10) assert(now_us() < pic->due);
+    }
+#endif
     memcpy((char *)memory + (a-tail), src, n);
     return 0;
 }
 static int kernel_proc_copyout(pid_t pid, uintptr_t a, void *dst, size_t n) {
     if (a < tail) return -1;
-    assert(pid == g_pid && n <= sizeof memory && a-tail <= sizeof memory-n);
+    assert(pid == 42 && n <= sizeof memory && a-tail <= sizeof memory-n);
     memcpy(dst, (char *)memory + (a-tail), n);
     return 0;
 }
@@ -62,12 +70,10 @@ int sceKernelSendNotificationRequest(int n, void *p, size_t s, int b) {
 }
 // Compile the real WP1 session loop and replace only PS5-specific readers.
 #define main unused_report_entry
-#define g6_report_thread unused_report_thread
 #include "vendor/ps5/report/main.c"
-#undef g6_report_thread
 #undef main
 uint64_t g_base;
-pid_t find_gta(void) { return g_pid; }
+pid_t find_gta(void) { return 42; }
 int game_active(pid_t pid) { return pid == g_pid; }
 uint64_t eboot_base(pid_t pid) { (void)pid; return BASE; }
 static int signatures(pid_t pid, uintptr_t a, void *data, size_t len) {
@@ -84,16 +90,12 @@ int waves_init(void) { return -1; }
 uint32_t radio_read(radio_msg *m, int nearby) { (void)m; (void)nearby; abort(); }
 uint32_t waves_read(waves_msg *m, uint64_t us) { (void)m; (void)us; abort(); }
 const waves_stats *waves_get_stats(void) { static waves_stats ws; return &ws; }
-int audio_start(pid_t pid) { assert(pid == g_pid); return 0; }
-void audio_stop(void) {}
+static int opened, capturing;
+int audio_init(void) { assert(!opened); opened = 1; return 0; }
+int audio_start(pid_t pid) { assert(opened && !capturing && pid == 42); capturing = 1; return 0; }
+void audio_stop(void) { capturing = 0; }
+void audio_close(void) { assert(opened && !capturing); opened = 0; }
 const audio_stats *audio_get_stats(void) { static audio_stats as; return &as; }
-static net_opts opts;
-void *g6_report_thread(void *unused) {
-    (void)unused;
-    net_start(&opts);
-    session();
-    return NULL;
-}
 static void check_lists(void) {
     uint32_t w[320];
     for (int pass = 0; pass < 3; pass++) for (int k = 0; k < 2; ++k) {
@@ -109,13 +111,13 @@ static void check_lists(void) {
                 uint64_t to = p[4] | (uint64_t)p[5]<<32;
                 if (p[6] > 8) { assert(to == g6_history(k) + copied); copied += p[6]; }
                 else if (pass == G6_MID) assert(to == tail + G6_GATE && p[6] == 8);
-                else assert(to == tail + (dispatch ? G6_DONE : G6_LATCH) + k * 4);
+                else assert(to == tail + (dispatch ? G6_DONE : G6_LATCH) + k * (dispatch ? 4 : 8));
             }
             if (*p == 0xc00c7600) {
                 assert((p[8] | (uint64_t)p[9]<<32) == dst);
-                assert(p[12] == G6_LATCH + 4*k && p[13] == (unsigned)(pass == G6_MID));
+                assert(p[12] == G6_LATCH + 8*k && p[13] == (unsigned)(pass == G6_MID));
             }
-            if (*p == 0xc0031500) { ++dispatch; assert(p[1] == 48 && p[4] == 0x8041); }
+            if (*p == 0xc0031500) { ++dispatch; assert(p[1] == G6_MAX_JOBS && p[4] == 0x8041); }
             p += len;
         }
         assert(dispatch == 1 && copied == (pass == G6_REAL ? G6_SURFACE_BYTES : 0));
@@ -124,8 +126,7 @@ static void check_lists(void) {
 int main(int argc, char **argv) {
     assert(argc == 3);
     signal(SIGPIPE, SIG_IGN);
-    assert(!net_read_server(argv[1], &opts));
-    opts.caps = G6_CAP_LAYER;
+    assert(!strcmp(argv[1], SERVER_TXT));
     g_hdr = atoi(argv[2]);
     assert(game_verify(g_pid, 0) == GAME_UNKNOWN);
     assert(game_verify(g_pid, BASE + 4) == GAME_UNSUPPORTED);
@@ -151,10 +152,24 @@ int main(int argc, char **argv) {
     assert(g6_base == tail);
     check_lists();
     g6_enabled = 0;
+#ifdef G6_EMBEDDED
+    // Two generations of job tables can share pixels after a lyric update.
+    g6_tx.backing[0] = g6_tx.backing[1] = 1;
+    g6_tx.set_id = 123;
+    g6_tx.staged = g6_tx.animated = 1;
+    assert(g6_free_pixels(&g6_tx, (unsigned[]){256, 513}) == 0);
+#endif
     g6_set_output(5, g_pid);
     g6_tick(g_pid, stderr, 1);
     assert(!g6_output() && g6_clear && memory[G6_POST/4] == g6_clear);
     g6_enabled = 1;
+#ifdef G6_EMBEDDED
+    assert(!g6_tx.staged && !g6_tx.animated && !g6_tx.set_id);
+    assert(g6_free_pixels(&g6_tx, (unsigned[]){g6_clear, 513}) == 0);
+    assert(g6_tx.backing[1] == 1);
+    g6_tx.backing[2] = 0;
+    assert(g6_free_pixels(&g6_tx, (unsigned[]){770, 513}) == 2);
+#endif
     g6_tick(g_pid, stderr, 2);
     assert(!g6_output());
     g6_prepare(g_pid, stderr, &state);
@@ -165,21 +180,50 @@ int main(int argc, char **argv) {
     unsigned done[] = {256, 513};
     assert(g6_free_bank(done) == 2);
 #ifndef G6_EMBEDDED
+    assert(g6_report_init());
     pthread_t th;
     assert(!pthread_create(&th, NULL, g6_report_thread, NULL));
 #endif
     unsigned last = 0, k = 0;
     for (;;) {
-        g6_tick(g_pid, stderr, now_us());
+        g6_tick(42, stderr, now_us());
+        if (g6_stopping()) {
+#ifdef G6_EMBEDDED
+            // The worker may have observed the marker just after g6_tick.
+            g6_tick(42, stderr, now_us());
+            assert(!g6_output() && g6_clear && memory[G6_POST/4] == g6_clear);
+            g6_shutdown();
+#else
+            pthread_join(th, NULL);
+#endif
+            assert(!opened && !capturing && lock_fd == -1 && !net_connected());
+            puts("stopped");
+            return 0;
+        }
         unsigned post = memory[G6_POST/4];
         if (last != post) {
             unsigned b = post & 3, count = (post >> 2) & 63;
-            assert(b < 3 && count <= 48);
+            assert(b < 3 && count <= G6_MAX_JOBS);
+#ifdef G6_EMBEDDED
+            unsigned pixels = g6_tx.backing[b];
+            unsigned id;
+            const g6_picture *pic = g6_take(&id);
+            assert(pic && id == g6_output() && now_us() >= pic->due);
+            if (pic->animated) assert(memory[G6_CLOCK/4] != 0);
+            if (pic->reuse) assert(pixels == g6_tx.last_pixels && pic->reuse == g6_tx.set_id);
+#else
+            unsigned pixels = b;
+#endif
             const ovl_job *j = (const void *)&memory[g6_table(b)/4];
             for (unsigned i = 0; i < count; ++i) {
-                assert(j[i].col_off == g6_pixels(b) + i * OVL_TILE_BYTES);
-                assert(j[i].dst_off < G6_SURFACE_BYTES && j[i].k == 256);
-                assert(j[i].flags == (unsigned)g_hdr);
+                if (j[i].k & OVL_EQ_EMPTY) {
+                    assert(!j[i].col_off && !j[i].alpha_off && (j[i].k & 511) == 256);
+                    continue;
+                }
+                assert(j[i].col_off == g6_pixels(pixels) + i * OVL_TILE_BYTES);
+                assert(j[i].dst_off < G6_SURFACE_BYTES && (j[i].k & 511) == 256);
+                assert((j[i].flags & OVL_JOB_HDR) == (unsigned)g_hdr);
+                if (j[i].flags & OVL_JOB_MOVE) assert(j[i].clip && j[i].start_ms);
                 if (g_hdr) assert(((uint8_t *)memory)[j[i].alpha_off] == 255);
                 else assert(memory[j[i].col_off/4] == 0xff336699);
             }

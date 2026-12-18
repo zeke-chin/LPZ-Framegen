@@ -168,11 +168,11 @@ _Static_assert(GTAVI_HANDOFF_RVA + sizeof(struct gtavi_handoff) <= GTAVI_SLOT_EN
  *           table (GpuJob records, gpu_blend.h); all inside [gpu_base, gpu_base + gpu_bytes).
  *   module  offer: (gen << 8) | G6OV_OFFER_VALID | set - the set the writer may fill now. gen grows with every offer.
  *   writer  (g6-report, through kernel_proc_copyin) fills the offered set, writes pub_check = pub ^ G6OV_PUB_KEY, then
- *           pub = (seq << 32) | (hdr << 31) | (gen8 << 16) | njobs, where gen8 = the offer's gen & 0x7fff. njobs 0
- *           clears the picture. It writes again only after a new offer (a new gen).
+ *           pub = (seq << 32) | (hdr << 31) | (gen8 << 16) | (reuse << 15) | (extra << 8) | njobs, where gen8 = the offer's gen & 0x7fff.
+ *           njobs counts pixel tiles and extra counts procedural jobs. Both zero clears the picture. It writes again only after a new offer (a new gen).
  *   module  takes a pub whose check matches, whose seq is new and whose gen8 names the current offer; flushes the
  *           set, publishes it to the flip hook, withdraws the offer and makes the next one once the GPU is done with
- *           the other set. shown_seq / shown_us: the last pub whose first blend completed (njobs 0: when taken), with
+ *           the other set. shown_seq / shown_us: the last pub whose first blend completed (empty picture: when taken), with
  *           CLOCK_MONOTONIC microseconds (the clock g6-report's now_us() reads). */
 #define GTAVI_MB_MAGIC 0x564F3647u /* "G6OV" */
 #define GTAVI_MB_VERSION 2u
@@ -181,6 +181,12 @@ _Static_assert(GTAVI_HANDOFF_RVA + sizeof(struct gtavi_handoff) <= GTAVI_SLOT_EN
 #define GTAVI_MB_F_OWNER_LIVE 0x01u /* the module runs and refreshes heartbeat_ms */
 #define GTAVI_MB_F_HOOKED 0x02u     /* its SetFlip hook is in the chain */
 #define GTAVI_MB_F_BLENDING 0x04u   /* the hook records the blend */
+/* The offer always names the free pixel bank. On REUSE the writer only fills the
+ * alternate job page (selected by generation parity), referencing the front pixels. */
+#define GTAVI_MB_F_EQ 0x20u
+#define GTAVI_MB_F_LYRICS 0x10u
+#define G6OV_PUB_REUSE 0x8000u
+#define G6OV_REUSE_OFF 0x1000u
 #define GTAVI_MB_F_STOPPED 0x08u    /* stopped on request or after a failure; flips pass through */
 
 struct gtavi_mailbox

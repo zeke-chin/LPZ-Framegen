@@ -25,7 +25,7 @@ void layer_free(layer_store *s) {
     if (s->front.tile) s->version++;  /* consumers must see a clear even if the next connection is delayed */
     pic_clear(&s->front);
     pic_clear(&s->back);
-    s->receiving = 0;
+    s->receiving = s->bad = 0;
 }
 
 void layer_begin(layer_store *s, const uint8_t *payload, uint32_t len) {
@@ -94,28 +94,88 @@ void layer_tiles(layer_store *s, const uint8_t *payload, uint32_t len) {
     if (at != len) s->bad = 1;
 }
 
+static int valid_lyrics(const g6_lyrics *a, const layer_pic *p) {
+    return p->tile && p->width == 3840 && p->height == 2160 &&
+           a->x0 < a->x1 && a->x1 <= p->tiles_x && a->y0 < a->y1 && a->y1 * G6_TILE <= p->height &&
+           a->y0 <= a->old0 && a->old0 < a->old1 && a->old1 <= a->y1 &&
+           a->y0 <= a->new0 && a->new0 < a->new1 && a->new1 <= a->y1 &&
+           a->y0 <= a->show0 && a->show0 <= a->old0 && a->old1 <= a->show1 && a->show1 <= a->y1 &&
+           a->y0 <= a->next0 && a->next0 <= a->new0 && a->new1 <= a->next1 && a->next1 <= a->y1 &&
+           a->top + G6_TILE <= a->bottom && a->bottom <= p->height &&
+           a->from_y >= -2160 && a->from_y <= 2160 && a->to_y >= -2160 && a->to_y <= 2160 &&
+           a->duration_ms >= 100 && a->duration_ms <= 1000 && a->ease <= G6_EASE_SMOOTH;
+}
+
 int layer_commit(layer_store *s, const uint8_t *payload, uint32_t len, g6_layer_ack *ack) {
+    return layer_commit_from(s, &s->front, payload, len, ack);
+}
+
+int layer_commit_from(layer_store *s, const layer_pic *base, const uint8_t *payload, uint32_t len, g6_layer_ack *ack) {
     g6_layer_commit c;
     memset(ack, 0, sizeof *ack);
-    if (len < sizeof c) { s->dropped++; ack->status = G6_ACK_DROPPED; return -1; }
+    if (len < sizeof c) goto drop;
     memcpy(&c, payload, sizeof c);
     ack->set_id = c.set_id;
-    if (!s->receiving || s->bad || c.set_id != s->back.set_id || c.n_tiles != s->got) {
-        pic_clear(&s->back);
-        s->receiving = 0;
-        s->dropped++;
-        ack->status = G6_ACK_DROPPED;
-        return -1;
+    if (s->bad) goto drop;
+    g6_lyrics a = {0};
+    if (c.flags & G6_COMMIT_LYRICS) {
+        if (len < sizeof c + sizeof a) goto drop;
+        memcpy(&a, payload + sizeof c, sizeof a);
+        if (!valid_lyrics(&a, a.base_set ? base : &s->back)) goto drop;
     }
-    s->back.opacity = c.opacity;
-    s->back.present_at_us = c.present_at_us;
-    pic_clear(&s->front);
-    s->front = s->back;
-    memset(&s->back, 0, sizeof s->back);
-    s->receiving = 0;
+    g6_equalizer eq = {0};
+    if (c.flags & G6_COMMIT_EQ) {
+        size_t off = sizeof c + (a.duration_ms ? sizeof a : 0);
+        if (len < off + sizeof eq) goto drop;
+        memcpy(&eq, payload + off, sizeof eq);
+        const layer_pic *p = a.base_set ? base : &s->back;
+        if (p->width != 3840 || p->height != 2160 || eq.scale != 2 || eq.width != 21 * eq.scale ||
+            (eq.height != 26 && eq.height != 30 && eq.height != 34) || eq.running > 1 ||
+            eq.x + eq.width > p->width || eq.y + eq.height > p->height) goto drop;
+        /* Metadata cannot share destination pixels or source rows with scrolling lyrics. */
+        if (a.duration_ms && eq.x < a.x1 * G6_TILE && eq.x + eq.width > a.x0 * G6_TILE &&
+            ((eq.y < a.bottom && eq.y + eq.height > a.top) ||
+             (eq.y / G6_TILE < a.y1 && (eq.y + eq.height - 1) / G6_TILE >= a.y0))) goto drop;
+    }
+    if (a.base_set) {
+        const g6_lyrics *last = &base->lyrics;
+        if (s->receiving || c.n_tiles || a.base_set != base->set_id || !last->duration_ms ||
+            !base->opacity || !c.opacity || a.x0 != last->x0 || a.x1 != last->x1 ||
+            a.y0 != last->y0 || a.y1 != last->y1) goto drop;
+        if (base != &s->front) {
+            if (s->front.tile) goto drop;
+            uint32_t n = (uint32_t)base->tiles_x * base->tiles_y;
+            layer_tile **refs = calloc(n, sizeof *refs);
+            if (!refs) goto drop;
+            for (uint32_t i = 0; i < n; i++) {
+                refs[i] = base->tile[i];
+                if (refs[i]) refs[i]->refs++;
+            }
+            s->front = *base;
+            s->front.tile = refs;
+        }
+    } else {
+        if (!s->receiving || c.set_id != s->back.set_id || c.n_tiles != s->got) goto drop;
+        pic_clear(&s->front);
+        s->front = s->back;
+        memset(&s->back, 0, sizeof s->back);
+        s->receiving = 0;
+    }
+    s->front.eq = eq;
+    s->front.lyrics = a;
+    s->front.set_id = c.set_id;
+    s->front.opacity = c.opacity;
+    s->front.present_at_us = c.present_at_us;
     s->sets++; s->version++;
     ack->status = G6_ACK_STORED;
     return 0;
+
+drop:
+    pic_clear(&s->back);
+    s->receiving = s->bad = 0;
+    s->dropped++;
+    ack->status = G6_ACK_DROPPED;
+    return -1;
 }
 
 uint32_t layer_pixel(const layer_store *s, uint32_t x, uint32_t y) {

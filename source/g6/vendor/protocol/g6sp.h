@@ -20,7 +20,8 @@ enum g6_type {
 };
 
 enum { G6_ROLE_PS5 = 1, G6_ROLE_SERVER = 2 };
-enum { G6_CAP_RADIO = 1, G6_CAP_WAVES = 2, G6_CAP_AUDIO = 4, G6_CAP_LAYER = 8, G6_CAP_VERIFIED = 16 };
+enum { G6_CAP_RADIO = 1, G6_CAP_WAVES = 2, G6_CAP_AUDIO = 4, G6_CAP_LAYER = 8, G6_CAP_VERIFIED = 16,
+       G6_CAP_PRESENT = 64 };
 
 typedef struct {
     uint32_t magic;
@@ -115,6 +116,26 @@ typedef struct {
     uint64_t present_at_us;
 } g6_layer_commit;
 
+/* DISPLAY.flags bit 0 already means guessed geometry. */
+enum { G6_DISPLAY_LYRICS = 2, G6_COMMIT_LYRICS = 1, G6_EASE_SMOOTH = 1 };
+typedef struct {
+    uint64_t start_us;
+    uint32_t base_set;      /* nonzero: standalone COMMIT against the named front picture */
+    int16_t from_y, to_y;
+    uint16_t top, bottom, duration_ms;
+    uint8_t ease, active, idle;
+    uint8_t x0, x1, y0, y1, old0, old1, new0, new1; /* half-open tile intervals */
+    uint8_t show0, show1, next0, next1; /* visible rows at the two endpoints */
+    uint8_t reserved[3];
+} g6_lyrics;
+
+enum { G6_DISPLAY_EQ = 4, G6_COMMIT_EQ = 2 };
+typedef struct {
+    uint32_t start_ms;     /* low PS5 monotonic milliseconds, stable across lyric changes */
+    uint16_t x, y;
+    uint8_t width, height, scale, running;
+} g6_equalizer;
+
 enum { G6_ACK_SHOWN = 0, G6_ACK_DROPPED = 1, G6_ACK_STORED = 2 };
 typedef struct { uint32_t set_id, status; uint64_t shown_at_us; } g6_layer_ack;
 
@@ -132,6 +153,8 @@ _Static_assert(sizeof(g6_layer_begin) == 16, "g6_layer_begin");
 _Static_assert(sizeof(g6_tiles_hdr) == 8, "g6_tiles_hdr");
 _Static_assert(sizeof(g6_tile) == 12, "g6_tile");
 _Static_assert(sizeof(g6_layer_commit) == 16, "g6_layer_commit");
+_Static_assert(sizeof(g6_equalizer) == 12, "g6_equalizer");
+_Static_assert(sizeof(g6_lyrics) == 40, "g6_lyrics");
 _Static_assert(sizeof(g6_layer_ack) == 16, "g6_layer_ack");
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "g6sp assumes a little-endian host"

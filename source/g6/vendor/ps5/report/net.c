@@ -9,6 +9,8 @@
 #include <netinet/tcp.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,12 +24,17 @@ layer_store g_layer;
 static net_opts g_opts;
 static enum game_build g_build;  /* guarded by g_tx */
 static int g_fd = -1;
-static volatile int g_up;
-static volatile uint32_t g_gen;
+static atomic_int g_up, closing;
+static pthread_t reader;
+static int running;
+static atomic_uint g_gen;
 static uint32_t g_seq;
 static net_stats g_ns;
 static pthread_mutex_t g_tx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_lmx = PTHREAD_MUTEX_INITIALIZER;
+/* One completed future delta can wait for the current SHOWN. It already
+ * owns references to its unchanged tiles and never overwrites the GPU front. */
+static layer_store g_queue;
 static int g_pending;   /* protected by g_lmx, refers exclusively to g_layer.front */
 
 const net_stats *net_get_stats(void) { return &g_ns; }
@@ -159,14 +166,25 @@ int net_send_audio(uint32_t generation, const g6_audio_hdr *h, const void *pcm, 
     return rc;
 }
 
+/* Called with g_lmx held. Keep a partially received replacement intact. */
+static void advance_layer(void) {
+    g_pending = !!g_queue.front.tile;
+    if (!g_pending) return;
+    layer_pic old = g_layer.front;
+    g_layer.front = g_queue.front;
+    g_queue.front = old;
+    layer_free(&g_queue);
+    g_layer.version++;
+}
+
 int net_layer_presented(uint32_t version, uint64_t shown_at_us) {
     net_layer_lock();
     if (!g_pending || version != g_layer.version) {
         net_layer_unlock();
         return -1;
     }
-    g_pending = 0;
     g6_layer_ack ack = {g_layer.front.set_id, shown_at_us ? G6_ACK_SHOWN : G6_ACK_DROPPED, shown_at_us};
+    advance_layer();
     uint32_t generation = g_gen;
     net_layer_unlock();
     return send_frame(G6_LAYER_ACK, &ack, sizeof ack, NULL, 0, 0, generation);
@@ -178,9 +196,15 @@ void net_wait_for_display(int enabled) {
     int stored = !enabled && g_pending;
     g6_layer_ack ack = {g_layer.front.set_id, G6_ACK_STORED, 0};
     uint32_t generation = g_gen;
-    if (stored) g_pending = 0;
+    int queued = stored && g_queue.front.tile;
+    g6_layer_ack next = {g_queue.front.set_id, G6_ACK_STORED, 0};
+    if (stored) {
+        advance_layer();
+        g_pending = 0;
+    }
     net_layer_unlock();
     if (stored) send_frame(G6_LAYER_ACK, &ack, sizeof ack, NULL, 0, 0, generation);
+    if (queued) send_frame(G6_LAYER_ACK, &next, sizeof next, NULL, 0, 0, generation);
 }
 
 void net_log(const char *fmt, ...) {
@@ -257,20 +281,54 @@ static void on_frame(const g6_frame *f, const uint8_t *body) {
         }
         break;
     case G6_LAYER_BEGIN:
-        net_layer_lock(); layer_begin(&g_layer, body, f->length); net_layer_unlock();
+        net_layer_lock();
+        layer_begin(&g_layer, body, f->length);
+        /* A third set may only preempt both pictures with a full reset. */
+        if (g_queue.front.tile && f->length >= sizeof(g6_layer_begin) &&
+            !body[offsetof(g6_layer_begin, full)]) g_layer.bad = 1;
+        net_layer_unlock();
         break;
     case G6_TILES:
         net_layer_lock(); layer_tiles(&g_layer, body, f->length); net_layer_unlock();
         break;
     case G6_LAYER_COMMIT: {
         g6_layer_ack ack;
+        g6_layer_commit c = {0};
+        if (f->length >= sizeof c) memcpy(&c, body, sizeof c);
+        uint64_t now = now_us();
+        int far = c.present_at_us > now && c.present_at_us - now > 2000000u;
+        if (far) lg("layer %u dropped: present_at_us more than 2 s ahead", c.set_id);
         net_layer_lock();
+        /* A standalone parameter update cannot displace an already queued picture. */
+        if (far || (!g_layer.receiving && g_queue.front.tile)) g_layer.bad = 1;
         g6_layer_ack old = {g_layer.front.set_id, G6_ACK_DROPPED, 0};
-        int defer = !layer_commit(&g_layer, body, f->length, &ack) && g_opts.wait_for_display;
-        int superseded = defer && g_pending;
-        if (defer) g_pending = 1;
+        g6_layer_ack extra = {g_queue.front.set_id, G6_ACK_DROPPED, 0};
+        int queue = c.present_at_us && g_pending;
+        int superseded = 0, discard = 0, defer;
+        if (queue) {
+            if (g_queue.front.tile) g_layer.bad = 1;
+            /* Validate the received back picture without releasing front. */
+            g_queue.back = g_layer.back;
+            memset(&g_layer.back, 0, sizeof g_layer.back);
+            g_queue.receiving = g_layer.receiving;
+            g_queue.bad = g_layer.bad;
+            g_queue.got = g_layer.got;
+            g_layer.receiving = g_layer.bad = 0;
+            defer = !layer_commit_from(&g_queue, &g_layer.front, body, f->length, &ack);
+            if (defer) g_layer.sets++;
+            else g_layer.dropped++;
+        } else {
+            defer = !layer_commit(&g_layer, body, f->length, &ack) && g_opts.wait_for_display;
+            if (defer) {
+                superseded = g_pending;
+                discard = !!g_queue.front.tile;
+                layer_free(&g_queue);
+                g_pending = 1;
+            }
+        }
         net_layer_unlock();
         if (superseded) net_send(G6_LAYER_ACK, &old, sizeof old, 0);
+        if (discard) net_send(G6_LAYER_ACK, &extra, sizeof extra, 0);
         if (!defer) net_send(G6_LAYER_ACK, &ack, sizeof ack, 0);
         break;
     }
@@ -298,6 +356,7 @@ void net_game(enum game_build build) {
     net_layer_lock();
     g_pending = 0;
     layer_free(&g_layer);
+    layer_free(&g_queue);
     net_layer_unlock();
     pthread_mutex_lock(&g_tx);
     g_build = build;
@@ -305,18 +364,30 @@ void net_game(enum game_build build) {
     pthread_mutex_unlock(&g_tx);
 }
 
+int net_claim(uint32_t version) {
+    if (pthread_mutex_trylock(&g_lmx)) return 0;
+    if (version == g_layer.version) return 1;
+    net_layer_unlock();
+    return -1;
+}
+
+static void retry_delay(void) {
+    for (int i = 0; i < 20 && !closing; ++i) usleep(100000);
+}
+
 static void *net_thread(void *arg) {
     static uint8_t body[G6SP_MAX_PAYLOAD];
     int quiet = 0;
     (void)arg;
-    for (;;) {
+    while (!closing) {
         int fd = dial();
         if (fd < 0) {
             if (!quiet++) lg("server %s:%u not reachable, retrying every 2 s", g_opts.host, g_opts.port);
-            sleep(2);
+            retry_delay();
             continue;
         }
         pthread_mutex_lock(&g_tx);
+        if (closing) { close(fd); pthread_mutex_unlock(&g_tx); break; }
         if (!++g_gen) g_gen = 1;
         g_cfg.audio = 0;
         g_fd = fd; g_up = 1; g_seq = 0;
@@ -336,20 +407,33 @@ static void *net_thread(void *arg) {
         net_layer_lock();
         g_pending = 0;
         layer_free(&g_layer);
+        layer_free(&g_queue);
         net_layer_unlock();
         pthread_mutex_lock(&g_tx);
         g_up = 0; g_fd = -1;
         close(fd);
         pthread_mutex_unlock(&g_tx);
         lg("disconnected");
-        sleep(2);
+        retry_delay();
     }
     return NULL;
 }
 
-void net_start(const net_opts *o) {
-    pthread_t th;
+int net_start(const net_opts *o) {
     g_opts = *o;
     layer_init(&g_layer);
-    pthread_create(&th, NULL, net_thread, NULL);
+    closing = 0;
+    if (pthread_create(&reader, NULL, net_thread, NULL)) return -1;
+    running = 1;
+    return 0;
+}
+
+void net_stop(void) {
+    if (!running) return;
+    closing = 1;
+    pthread_mutex_lock(&g_tx);
+    drop();
+    pthread_mutex_unlock(&g_tx);
+    pthread_join(reader, NULL);
+    running = 0;
 }

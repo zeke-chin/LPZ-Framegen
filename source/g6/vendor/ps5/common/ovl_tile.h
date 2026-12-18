@@ -27,14 +27,20 @@
 #define OVL_PAPER_WHITE 203u                          /* cd/m2, ITU-R BT.2408 reference white */
 
 /* One record per non-transparent tile. All offsets are bytes, relative to the start of the respective buffer. */
+#define OVL_EQ_EMPTY (1u << 31)
+#define OVL_EQ_EXTRA 4u  /* 42x34 can intersect at most four tiles */
 #define OVL_JOB_HDR 1u
+#define OVL_JOB_MOVE 2u
+#define OVL_JOB_SMOOTH 4u
 typedef struct {
     uint32_t dst_off;
-    uint32_t k;              /* opacity, 1..256 */
+    uint32_t k;              /* bits 0..8 opacity, 9..31 optional EQ geometry */
     uint32_t col_off;
     uint32_t alpha_off;      /* 0 for SDR */
     uint32_t flags;
-    uint32_t reserved[3];
+    uint32_t start_ms;       /* MOVE: flags[3:15] Q19 rate, flags[16:31] two alpha bytes */
+    uint32_t endpoints;      /* signed y0 | y1 << 16, dst_off is now the column offset */
+    uint32_t clip;           /* top | bottom << 16, zero for ordinary static jobs */
 } ovl_job;
 
 static inline uint32_t ovl_dx(uint32_t i)

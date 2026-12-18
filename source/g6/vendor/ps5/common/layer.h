@@ -22,6 +22,8 @@ typedef struct {
     layer_tile **tile;       /* tiles_x * tiles_y, row major; NULL = transparent */
     uint8_t opacity;
     uint64_t present_at_us;
+    g6_equalizer eq;      /* width == 0 hides the bars */
+    g6_lyrics lyrics;        /* duration_ms == 0 for an ordinary static picture */
 } layer_pic;
 
 typedef struct {
@@ -42,6 +44,10 @@ void layer_tiles(layer_store *s, const uint8_t *payload, uint32_t len);
 /* swaps the back set to the front when it is complete; fills ack (status STORED, or DROPPED) and returns 0 when
  * the picture changed, -1 otherwise */
 int layer_commit(layer_store *s, const uint8_t *payload, uint32_t len, g6_layer_ack *ack);
+
+/* Scheduled parameter-only commits can reference the preceding, still-pending picture.
+ * Keep the source immutable for this call. The destination acquires its own tile references. */
+int layer_commit_from(layer_store *s, const layer_pic *base, const uint8_t *payload, uint32_t len, g6_layer_ack *ack);
 
 /* the front picture's pixel at (x, y), premultiplied RGBA8 as u32; 0 outside or transparent */
 uint32_t layer_pixel(const layer_store *s, uint32_t x, uint32_t y);

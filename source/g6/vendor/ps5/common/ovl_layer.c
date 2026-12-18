@@ -36,6 +36,32 @@ static void pack_tile(const layer_tile *tile, uint32_t rows, const ovl_swizzle *
         }
 }
 
+static void motion(ovl_job *job, const g6_lyrics *a, uint32_t x, uint32_t y) {
+    if (!a->duration_ms || x < a->x0 || x >= a->x1) return;
+    uint32_t top = a->top, bottom = a->bottom, from = y * OVL_TILE_DIM, to = from;
+    uint32_t k0 = 255, k1 = 255;
+    if (y >= a->y0 && y < a->y1) {
+        from += a->from_y;
+        to += a->to_y;
+        k0 = y >= a->old0 && y < a->old1 ? a->active : a->idle;
+        k1 = y >= a->new0 && y < a->new1 ? a->active : a->idle;
+        if (y < a->show0 || y >= a->show1) k0 = 0;
+        if (y < a->next0 || y >= a->next1) k1 = 0;
+    } else {
+        /* Static metadata may share a tile with the viewport edge. Transparent writes
+         * there would race the moving jobs, so only draw the portion outside. */
+        if (from + OVL_TILE_DIM <= top || from >= bottom) return;
+        if (from < top) bottom = top, top = 0;
+        else top = bottom, bottom = 2160;
+    }
+    uint32_t rate = (524288u + a->duration_ms / 2u) / a->duration_ms;
+    job->dst_off = x * OVL_TILE_BYTES;
+    job->flags |= OVL_JOB_MOVE | (a->ease ? OVL_JOB_SMOOTH : 0) | (rate << 3) | (k0 << 16) | (k1 << 24);
+    job->start_ms = (uint32_t)(a->start_us / 1000);
+    job->endpoints = (from & 65535) | (to << 16);
+    job->clip = top | (bottom << 16);
+}
+
 int ovl_pack_layer(const layer_pic *pic, const ovl_swizzle *sw, const ovl_lut *hdr,
                    uint32_t set_off, uint32_t capacity, ovl_job *jobs, uint32_t *set) {
     if (!pic) return -1;
@@ -56,15 +82,46 @@ int ovl_pack_layer(const layer_pic *pic, const ovl_swizzle *sw, const ovl_lut *h
     }
     if (!n) return 0;
     uint64_t bytes = (uint64_t)capacity * (OVL_TILE_BYTES + (hdr ? OVL_TILE_TEXELS : 0));
-    if (!sw || !jobs || !set || set_off + bytes > (1ull << 32)) return -1;
+    if (!sw || !jobs || (!set && !pic->lyrics.base_set) || set_off + bytes > (1ull << 32)) return -1;
     uint32_t k = (uint32_t)pic->opacity * 256u / 255u;
     for (uint32_t j = 0; j < n; j++) {
         uint32_t i = indices[j], colour = j * OVL_TILE_BYTES;
         uint32_t alpha = capacity * OVL_TILE_BYTES + j * OVL_TILE_TEXELS;
         jobs[j] = (ovl_job){.dst_off = i * OVL_TILE_BYTES, .k = k, .col_off = set_off + colour,
                             .alpha_off = hdr ? set_off + alpha : 0, .flags = hdr ? OVL_JOB_HDR : 0};
-        pack_tile(pic->tile[i], i < total - OVL_GRID_W ? OVL_TILE_DIM : last_rows, sw, hdr,
-                  set + j * OVL_TILE_TEXELS, hdr ? (uint8_t *)set + alpha : NULL);
+        motion(&jobs[j], &pic->lyrics, i % OVL_GRID_W, i / OVL_GRID_W);
+        if (set)
+            pack_tile(pic->tile[i], i < total - OVL_GRID_W ? OVL_TILE_DIM : last_rows, sw, hdr,
+                      set + j * OVL_TILE_TEXELS, hdr ? (uint8_t *)set + alpha : NULL);
     }
     return (int)n;
+}
+
+/* One owner per destination vector. Reuse static metadata jobs, including the clipped
+ * row immediately above the lyric viewport. Empty tiles need a job but no pixel slot. */
+unsigned ovl_equalizer_jobs(const layer_pic *pic, ovl_job *jobs, unsigned n, int hdr) {
+    const g6_equalizer *e = &pic->eq;
+    if (!e->width || !pic->opacity) return 0;
+    unsigned extra = 0;
+    for (unsigned ty = e->y / 128; ty <= (e->y + e->height - 1u) / 128; ++ty)
+        for (unsigned tx = e->x / 128; tx <= (e->x + e->width - 1u) / 128; ++tx) {
+            unsigned dst = (ty * OVL_GRID_W + tx) * OVL_TILE_BYTES;
+            unsigned i = 0;
+            for (; i < n; ++i) {
+                ovl_job *j = &jobs[i];
+                if (j->clip ? j->dst_off == tx * OVL_TILE_BYTES && j->endpoints == ty * 128u * 65537u
+                              && (e->y >= (j->clip & 65535u) && e->y + e->height <= (j->clip >> 16))
+                            : j->dst_off == dst) break;
+            }
+            if (i == n) {
+                i += extra++;
+                jobs[i] = (ovl_job){.dst_off = dst, .k = OVL_EQ_EMPTY | (pic->opacity * 256u / 255u),
+                                    .flags = hdr ? OVL_JOB_HDR : 0};
+            }
+            /* Upper bits of k: local origin biased by 64, design height, running, no backing pixels. */
+            jobs[i].k |= ((e->x + 64u - tx * 128) << 9) | ((e->y + 64u - ty * 128) << 17)
+                       | ((e->height / 2u) << 25) | ((unsigned)e->running << 30);
+            jobs[i].start_ms = e->start_ms;
+        }
+    return extra;
 }

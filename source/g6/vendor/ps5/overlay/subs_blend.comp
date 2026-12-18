@@ -16,7 +16,7 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-// V# s2..s5: the GPU block, byte-addressed (job tables selected by args.latch_off, colour and alpha tiles)
+// V# s2..s5: the GPU block, byte-addressed (job tables at args.latch_off, colour and alpha tiles)
 layout(std430, set = 0, binding = 0) readonly buffer Block
 {
     uint w[];
@@ -30,7 +30,7 @@ layout(std430, set = 0, binding = 1) buffer Dest
 // the user SGPRs s10, s11 of the IR entry
 layout(push_constant) uniform Args
 {
-    uint latch_off; // LPZ pair token, byte offset in the GPU block
+    uint latch_off;
     uint mid;
 } args;
 
@@ -69,6 +69,52 @@ uint blend_hdr(uint d, uint s, uint a0, uint k)
     return am == 0u ? d : o;
 }
 
+uint dy(uint i)
+{
+    return ((i << 4) & 0x70u) ^ ((i << 5) & 0xf00u) ^ ((i << 9) & 0x1000u) ^ ((i << 8) & 0x4000u);
+}
+
+// Mirrors equalizer.c. Only jobs touching the 42-pixel header branch here.
+void draw_equalizer(uint tid, uint dst_off, uint info, uint col_off, uint alpha_off,
+                    uint start, uint ends, uint clip, bool hdr)
+{
+    uint k = info & 511u, h = (info >> 25) & 31u;
+    uint ox = ((info >> 9) & 255u) - 64u, oy = ((info >> 17) & 255u) - 64u;
+    uint base = ends & 65535u;
+    bool empty = (info >> 31) != 0u;
+    uint phase = (info & (1u << 30)) != 0u ? ((blk.w[(args.latch_off + 4u) >> 2] - start) / 180u) % 12u : 0u;
+    const uint levels[12] = uint[](5, 12, 20, 14, 7, 16, 9, 19, 11, 6, 15, 10);
+    for (uint v = tid; v < (empty ? 24u * h : 4096u); v += 256u)
+    {
+        uint x = empty ? (ox & ~3u) + 4u * (v % 12u) : (v % 32u) * 4u;
+        uint y = empty ? oy + v / 12u : v / 32u;
+        if (x >= 128u || y >= 128u || (clip != 0u && (base+y < (clip & 65535u) || base+y >= (clip >> 16)))) continue;
+        uint t = ((x << 5) & 0x380u) ^ ((x << 4) & 0x400u) ^ ((x << 6) & 0x800u) ^ ((x << 9) & 0xa000u) ^ dy(y);
+        uint dw = (dst_off + t + (clip != 0u ? (base >> 7) * (30u << 16) : 0u)) >> 2;
+        for (uint c = 0u; c < 4u; c++)
+        {
+            uint d = dst.w[dw+c];
+            if (!empty)
+            {
+                uint s = blk.w[((col_off + t) >> 2) + c];
+                d = hdr ? blend_hdr(d, s, blk.w[(alpha_off + t/4u) >> 2] >> (8u*c), k) : blend_sdr(d, s, k);
+            }
+            uint col = x + c - ox, row = oy + 2u*h - 1u - y;
+            if (col < 42u && col % 12u < 6u)
+            {
+                uint height = 2u * ((h * levels[(phase + (col / 12u)*3u) % 12u] + 19u) / 20u);
+                if (row < height)
+                {
+                    bool edge = col % 12u < 2u || col % 12u >= 4u || row < 2u || row >= height-2u;
+                    d = hdr ? blend_hdr(d, edge ? 0x04e11c47u : 0x1775cd73u, edge ? 107u : 178u, k)
+                            : blend_sdr(d, edge ? 0x6b0a0808u : 0xb28c8989u, k);
+                }
+            }
+            dst.w[dw+c] = d;
+        }
+    }
+}
+
 void main()
 {
     uint tg = gl_WorkGroupID.x, tid = gl_LocalInvocationID.x;
@@ -76,16 +122,41 @@ void main()
     uint bank = token & 3u, count = (token >> 2) & 63u;
     if (args.mid != 0u && (blk.w[0x4300u >> 2] != 4u || blk.w[0x4304u >> 2] != 1u))
         return;
-    if (bank >= 3u || count > 48u || tg >= count || tid >= 256u)
+    if (bank >= 3u || count > 52u || tg >= count || tid >= 256u)
         return;
-    // gpu_blend.h GpuJob: dst_off, k, col_off, alpha_off, flags, reserved[3] (bytes)
-    uint jw = (65536u + bank * 2048u + tg * 32u) >> 2;
+    // gpu_blend.h GpuJob: dst_off, k, col_off, alpha_off, flags, start_ms, endpoints, clip (bytes)
+    uint jw = ((65536u + bank * 2048u) + tg * 32u) >> 2;
     uint dst_off = blk.w[jw], k = blk.w[jw + 1u], col_off = blk.w[jw + 2u], alpha_off = blk.w[jw + 3u];
-    bool hdr = (blk.w[jw + 4u] & 1u) != 0u;
+    uint flags = blk.w[jw + 4u], clip = blk.w[jw + 7u];
+    bool hdr = (flags & 1u) != 0u;
+    if (k > 511u)
+    {
+        draw_equalizer(tid, dst_off, k, col_off, alpha_off, blk.w[jw+5u], blk.w[jw+6u], clip, hdr);
+        return;
+    }
+    int base_y = 0;
+    if ((flags & 2u) != 0u)
+    {
+        uint ms = uint(clamp(int(blk.w[(args.latch_off + 4u) >> 2] - blk.w[jw + 5u]), 0, 1000));
+        uint p = min(256u, (ms * ((flags >> 3) & 8191u) + 1024u) >> 11);
+        if ((flags & 4u) != 0u) p = (p * p * (768u - 2u * p) + 32768u) >> 16;
+        int ends = int(blk.w[jw + 6u]);
+        base_y = (((ends << 16) >> 16) * (256 - int(p)) + (ends >> 16) * int(p) + 128) >> 8;
+        uint a = (((flags >> 16) & 255u) * (256u - p) + (flags >> 24) * p + 128u) >> 8;
+        k = (k * (a + (a >> 7))) >> 8;
+    }
     for (uint it = 0u; it < 16u; it++)
     {
         uint t = it * 4096u + tid * 16u; // texel it * 1024 + tid * 4, in bytes
         uint dw = (dst_off + t) >> 2, sw = (col_off + t) >> 2;
+        if (clip != 0u)
+        {
+            uint sy = ((t >> 4) & 7u) | ((t >> 9) & 8u) | (((t >> 5) ^ (t >> 9)) & 16u)
+                      | (((t >> 5) ^ (t >> 10)) & 32u) | ((t >> 8) & 64u);
+            uint y = uint(base_y) + sy;
+            if (y < (clip & 65535u) || y >= (clip >> 16)) continue;
+            dw = (dst_off + (y >> 7) * (30u << 16) + (t ^ dy(sy) ^ dy(y & 127u))) >> 2;
+        }
         if (hdr)
         {
             uint a = blk.w[(alpha_off + it * 1024u + tid * 4u) >> 2];

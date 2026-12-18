@@ -34,7 +34,7 @@ build_blend_kernel() {
   local src
   src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   local t
-  for t in llvm-link opt llc llvm-objcopy llvm-nm llvm-readelf glslangValidator spirv-val od awk; do
+  for t in clang llvm-link opt llc llvm-objcopy llvm-nm llvm-readelf glslangValidator spirv-val od awk; do
     if ! command -v "$t" > /dev/null 2>&1; then
       echo "build_blend_kernel: $t not found" >&2
       return 1
@@ -47,7 +47,11 @@ build_blend_kernel() {
     { cat "$k/glslang.log" >&2; return 1; }
   spirv-val --target-env vulkan1.2 "$out/subs_blend.spv" || return 1
 
-  llvm-link "$src/subs_blend_cs.ll" "$src/subs_blend_math.ll" -o "$k/linked.bc" || return 1
+  clang -target amdgcn-mesa-mesa3d -mcpu=gfx1030 -nogpulib -ffreestanding -O2 -emit-llvm -c \
+    "$src/lyrics_math.c" -o "$k/lyrics.bc" || return 1
+  clang -target amdgcn-mesa-mesa3d -mcpu=gfx1030 -nogpulib -ffreestanding -O2 -emit-llvm -c \
+    "$src/equalizer.c" -o "$k/equalizer.bc" || return 1
+  llvm-link "$src/subs_blend_cs.ll" "$src/subs_blend_math.ll" "$k/lyrics.bc" "$k/equalizer.bc" -o "$k/linked.bc" || return 1
   # shellcheck disable=SC2086
   opt $target --internalize-public-api-list=main -passes='internalize,always-inline,globaldce,default<O2>' \
     "$k/linked.bc" -o "$k/opt.bc" || return 1
@@ -66,29 +70,30 @@ build_blend_kernel() {
     echo "build_blend_kernel: FAIL: the kernel has relocations" >&2
     return 1
   fi
-  local body
-  body="$(grep -v '^[[:space:]]*;' "$out/subs_blend.s")"
-  if echo "$body" | grep -qE '^[[:space:]]+(s_load_|s_buffer_load|scratch_|global_|ds_|flat_|image_|tbuffer_)'; then
+  # grep -q can close a pipe early and trip pipefail on large listings.
+  local body="$k/body.s"
+  grep -v '^[[:space:]]*;' "$out/subs_blend.s" > "$body" || return 1
+  if grep -qE '^[[:space:]]+(s_load_|s_buffer_load|scratch_|global_|ds_|flat_|image_|tbuffer_)' "$body"; then
     echo "build_blend_kernel: FAIL: the kernel uses scalar loads, scratch, global, flat, LDS or image memory" >&2
     return 1
   fi
-  if ! echo "$body" | grep -qE '^[[:space:]]+buffer_load_' || ! echo "$body" | grep -qE '^[[:space:]]+buffer_store_'; then
+  if ! grep -qE '^[[:space:]]+buffer_load_' "$body" || ! grep -qE '^[[:space:]]+buffer_store_' "$body"; then
     echo "build_blend_kernel: FAIL: the kernel has no MUBUF load or store" >&2
     return 1
   fi
-  if echo "$body" | grep -qE '^[[:space:]]+v_[a-z0-9_]*(_f16|_f32|_f64|_bf16)([[:space:]_]|$)'; then
+  if grep -qE '^[[:space:]]+v_[a-z0-9_]*(_f16|_f32|_f64|_bf16)([[:space:]_]|$)' "$body"; then
     echo "build_blend_kernel: FAIL: the kernel has floating-point instructions" >&2
-    echo "$body" | grep -E '^[[:space:]]+v_[a-z0-9_]*(_f16|_f32|_f64|_bf16)([[:space:]_]|$)' | head -5 >&2
+    grep -E '^[[:space:]]+v_[a-z0-9_]*(_f16|_f32|_f64|_bf16)([[:space:]_]|$)' "$body" | head -5 >&2
     return 1
   fi
   # LLVM 19+ states the private segment size as a .set; LLVM 18 (the g6-overlay-tc image) only as the ScratchSize
   # comment of the listing (gta6-subs-ps5)
-  if ! { echo "$body" | grep -qE '\.set \.Lmain\.private_seg_size, 0$' || grep -qE '^; ScratchSize: 0$' "$out/subs_blend.s"; } ||
-     ! echo "$body" | grep -q 'vcc_lo'; then
+  if ! { grep -qE '\.set \.Lmain\.private_seg_size, 0$' "$body" || grep -qE '^; ScratchSize: 0$' "$out/subs_blend.s"; } ||
+     ! grep -q 'vcc_lo' "$body"; then
     echo "build_blend_kernel: FAIL: the kernel needs private memory or is not wave32" >&2
     return 1
   fi
-  if ! echo "$body" | grep -q 's_endpgm'; then
+  if ! grep -q 's_endpgm' "$body"; then
     echo "build_blend_kernel: FAIL: no s_endpgm" >&2
     return 1
   fi

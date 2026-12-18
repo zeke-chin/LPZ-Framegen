@@ -3914,7 +3914,11 @@ int main(void) {
       }
       if (s.stage == 5 && s.pipe_kind >= 1 && s.pipe_kind <= LP_NPIPES) medir_tempo(pid, &s, f);
       if (t % 5 == 4 && !g_game_paused) { fflush(f); fsync(fileno(f)); } /* flush to disk every 5 s so the last lines survive a panic; no disk writes while the game is suspended */
-      if (g_gone_pid == pid) { fprintf(f, "t=%d jogo fechando: parei de tocar na memoria dele, gerados=%lu\n", t, s.gen_frames); fclose(f); return 0; }
+      if (g_gone_pid == pid) { fprintf(f, "t=%d jogo fechando: parei de tocar na memoria dele, gerados=%lu\n", t, s.gen_frames);
+#ifdef G6_EMBEDDED
+        g6_shutdown();
+#endif
+        fclose(f); return 0; }
       if (rest_stop) { web_close(); g_rest_stop = 1;
         remove(MODE_GUARD); remove("/data/lpz/ib_em_teste");   /* not a crash: the guard does not switch modes next time */
         fprintf(f, "t=%d o PS5 comecou a entrar em repouso: desligando a frame gen antes da suspensao\n", t); fflush(f); break; }
@@ -4164,7 +4168,11 @@ int main(void) {
           fprintf(f, "t=%d profundidade vazia (%u de %u): trocada para %#lx, refeito ok=%d\n", t, mx[4], smp, g_ext_addr[1], r);
         }
       }
-      if (find_game() != pid) { fprintf(f, "jogo fechou apos %d s, gerados=%lu\n", t, s.gen_frames); fclose(f); return 0; }
+      if (find_game() != pid) { fprintf(f, "jogo fechou apos %d s, gerados=%lu\n", t, s.gen_frames);
+#ifdef G6_EMBEDDED
+        g6_shutdown();
+#endif
+        fclose(f); return 0; }
       RD();
 #ifdef LPZ_LATENCY_TEST
       ls_pace_tick(pid, f, &s, t);   /* (RC21e) before sync_tick: an engine change resets the rule first */
@@ -4247,6 +4255,9 @@ int main(void) {
   kernel_proc_copyout(pid, HOOK, cur, 5);
   fprintf(f, "desinstalado rc=%d original=%d\n", urc, !memcmp(cur, ORIG, 5));
   fclose(f);
+#ifdef G6_EMBEDDED
+  g6_shutdown();
+#endif
 #ifdef AUTO
   if (g_rest_stop) { FILE *rp = fopen("/data/lpz/repouso_parou", "w"); if (rp) fclose(rp); return 0; }   /* the launcher is told on wake */
   usleep(1500000);

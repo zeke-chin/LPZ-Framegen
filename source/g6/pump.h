@@ -8,6 +8,10 @@ typedef struct {
     unsigned serial, token, step, bank;
     uint64_t started;
     int pending;
+#ifdef G6_EMBEDDED
+    unsigned backing[G6_BANKS], pixel_bank, set_id, last_pixels, animated;
+    int staged;
+#endif
 } g6_pump;
 
 static inline unsigned g6_free_bank(const unsigned done[2]) {
@@ -33,3 +37,14 @@ static inline unsigned g6_next_token(g6_pump *p, unsigned count, const unsigned 
     while (!token || g6_seen(token, done));
     return token;
 }
+#ifdef G6_EMBEDDED
+static inline unsigned g6_free_pixels(const g6_pump *p, const unsigned done[2]) {
+    for (unsigned i = 0; i < G6_BANKS; ++i) {
+        unsigned a = done[0] & 3, b = done[1] & 3;
+        if (done[0] && a < G6_BANKS && p->backing[a] == i) continue;
+        if (done[1] && b < G6_BANKS && p->backing[b] == i) continue;
+        return i;
+    }
+    return G6_BANKS;
+}
+#endif

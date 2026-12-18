@@ -1,12 +1,22 @@
 # Subtitle client sources
 
-Imported from [zeke-chin/gta6-subs-ps5 at f3a7e4a](https://github.com/zeke-chin/gta6-subs-ps5/tree/f3a7e4ab0a6a39072337e734afe99b419b850e24).
-Paths match upstream. GPL-3.0-only for the combined work. Preserve each file's
+Imported from [zeke-chin/gta6-subs-ps5 at 296aacf](https://github.com/zeke-chin/gta6-subs-ps5/tree/296aacf4309c47c0313a9f73e5aebcbc2a37519c).
+Paths match upstream. The combined work is GPL-3.0-only. Preserve each file's
 SPDX terms, including GPL-3.0-or-later for the original overlay code. For
 HearBridge see ps5/third_party/hearbridge/{UPSTREAM.txt,LICENSE,NOTICE}.
 
-Local changes to ps5/report/main.c remove the pool patch, overlay loader and
-launcher thread, select the LPZ transport, tie verified reporting and audio
-to the active 4K output, and add a thread entry for the combined build. The server protocol, game verification and tile packing stay
-upstream. The GPU entry point is adapted for LPZ in ps5/overlay/subs_blend_cs.ll
-and its GLSL reference ps5/overlay/subs_blend.comp.
+The G6SP header, build verification, layer parser, tile packing, lyric math,
+equalizer, radio and audio sources are unchanged from that revision.
+
+Local adaptations are confined to these files.
+
+- `ps5/report/main.c` removes the separate pool patch, overlay loader and
+  launch watcher. It ties verified reporting to the active LPZ output,
+  negotiates features per build, and handles initialization and safe stop
+  for the embedded worker and the diagnostic process.
+- `ps5/report/net.c` and `net.h` add a nonblocking version check before
+  publication, atomic connection state and a joinable network thread.
+  `util.h` allows the host tests to select a temporary data directory.
+- `ps5/overlay/subs_blend_cs.ll` and its GLSL reference `subs_blend.comp`
+  read the LPZ frame pair's latched job table and animation time and
+  respect the XRS Sync rewrite gate.

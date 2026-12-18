@@ -14,9 +14,12 @@ typedef struct {
     uint64_t reads, frames, sent_frames, empty, overruns, errors, restarts;
 } audio_stats;
 
-/* One reader per game session. The device opens only while CONFIG requests audio. */
+/* audio_init opens the device once, in main() before any other thread. One reader per game session then sends
+ * only while CONFIG requests audio. */
+int audio_init(void);
 int audio_start(pid_t pid);
 void audio_stop(void);
+void audio_close(void);   /* release the device before exiting: Stop, Close, Terminate */
 const audio_stats *audio_get_stats(void);
 
 #endif

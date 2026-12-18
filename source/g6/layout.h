@@ -8,6 +8,8 @@
 #define G6_SURFACE_BYTES 0x1fe0000u
 #define G6_CAPACITY 48u
 #define G6_BANKS 3u
+#define G6_MAX_JOBS 52u
+#define G6_CLOCK (G6_POST + 4u)
 #define G6_BANK_BYTES 0x3c0000u
 #define G6_TABLE 0x10000u
 #define G6_TABLE_STEP 0x800u

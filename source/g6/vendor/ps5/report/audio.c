@@ -19,6 +19,7 @@
 #define POLL_US   5000u
 #define CHUNK     1024u      /* frames per AUDIO message: 21 ms */
 
+static avcap *g_cap;         /* opened once at start, before other threads use the kernel R/W primitives */
 static pthread_t g_reader;
 static atomic_int g_running;  /* owned by the session thread, cleared before join */
 static audio_stats g_as = {.auth_mode = -1, .format = -1};
@@ -115,33 +116,43 @@ static void *audio_thread(void *arg) {
     while (g_running && game_active(pid)) {
         uint32_t generation = net_audio_generation();
         if (!generation) { usleep(50000); continue; }
-        avcap_status st;
-        avcap *cap = avcap_open(&st);
-        g_as.auth_mode = st.auth_mode;
-        snprintf(g_as.stage, sizeof g_as.stage, "%s", st.stage);
-        if (!cap) {
-            net_log("audio: capture not available: %s (rv %#x)", st.stage, st.rv);
-            notify("系统音频采集打不开（%s），路人字幕不可用", st.stage);
-            break;
-        }
-        lg("audio: capture open, auth mode %d", st.auth_mode);
-        g_as.open = 1;
         g_as.format = -1;
-        capture(cap, pid, generation);
-        avcap_close(cap);
-        g_as.open = 0;
+        capture(g_cap, pid, generation);
     }
     return NULL;
 }
 
+/* Opening the device resolves libkernel and loads modules through the SDK's kernel R/W, which is not thread safe:
+ * it must run in main() before the network, launch watcher and game session threads start. The device then stays
+ * open; between sessions nobody reads it and nothing is sent. */
+int audio_init(void) {
+    avcap_status st;
+    g_cap = avcap_open(&st);
+    g_as.auth_mode = st.auth_mode;
+    snprintf(g_as.stage, sizeof g_as.stage, "%s", st.stage);
+    if (!g_cap) {
+        lg("audio: capture not available: %s (rv %#x)", st.stage, st.rv);
+        return -1;
+    }
+    lg("audio: capture open, auth mode %d", st.auth_mode);
+    g_as.open = 1;
+    return 0;
+}
+
 int audio_start(pid_t pid) {
-    if (g_running || !game_active(pid)) return -1;
+    if (!g_cap || g_running || !game_active(pid)) return -1;
     g_running = 1;
     if (pthread_create(&g_reader, NULL, audio_thread, (void *)(intptr_t)pid)) {
         g_running = 0;
         return -1;
     }
     return 0;
+}
+
+void audio_close(void) {
+    if (g_running) audio_stop();
+    if (g_cap) { avcap_close(g_cap); g_cap = NULL; }
+    g_as.open = 0;
 }
 
 void audio_stop(void) {

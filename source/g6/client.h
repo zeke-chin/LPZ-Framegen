@@ -13,9 +13,16 @@ typedef struct {
 typedef struct {
     g6_header h;
     uint32_t pixels[G6_BANK_BYTES / 4];
+#ifdef G6_EMBEDDED
+    // Built from validated G6SP layer data in this process, never received over IPC.
+    ovl_job jobs[G6_MAX_JOBS];
+    uint64_t due;
+    unsigned version, set_id, reuse, njobs, animated;
+#endif
 } g6_picture;
-_Static_assert(sizeof(ovl_job) == 32 && sizeof(ovl_job) * G6_CAPACITY <= G6_TABLE_STEP, "jobs");
-_Static_assert(sizeof(g6_picture) - sizeof(g6_header) == G6_BANK_BYTES, "tile bank");
+_Static_assert(G6_MAX_JOBS == G6_CAPACITY + OVL_EQ_EXTRA && G6_MAX_JOBS < 64, "POST count");
+_Static_assert(sizeof(ovl_job) == 32 && sizeof(ovl_job) * G6_MAX_JOBS <= G6_TABLE_STEP, "jobs");
+_Static_assert(sizeof(((g6_picture *)0)->pixels) == G6_BANK_BYTES, "tile bank");
 
 static inline int g6_valid(const g6_header *p) {
     if (p->count > G6_CAPACITY || p->opacity > 256) return 0;
@@ -31,3 +38,11 @@ unsigned g6_output(void);
 const g6_picture *g6_take(unsigned *id);
 void g6_finish(uint64_t shown_us);
 int g6_start(void);
+#ifdef G6_EMBEDDED
+void g6_shutdown(void);
+int g6_stopping(void);
+int g6_report_init(void);
+void g6_report_close(void);
+void g6_request_stop(void);
+void *g6_report_thread(void *arg);
+#endif
