@@ -86,7 +86,11 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
         g6_clear = 0;
     }
     if (enabled && !g6_output()) {
-        if (fg_stopped(pid) || !g6_start()) goto fail;
+        if (fg_stopped(pid)) goto fail;
+        if (!g6_start()) {   // report.log stays silent when another report holds its single-instance port
+            fprintf(f, "G6: report did not start (another report running, or server.txt / audio init failed)\n");
+            goto fail;
+        }
         g6_set_output((++g6_epoch << 2) | (g_hdr << 1) | 1, pid);
     }
 #ifdef G6_EMBEDDED
