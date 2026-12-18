@@ -378,7 +378,7 @@ static void big_value(int id, const char **val, const char **extra, int *dim) {
   case B_LAT: *val = g_set.fila == 3 ? "Off" : "On"; break;
   case B_ADV: *val = 0; *extra = "Motion \xC2\xB7 Cars \xC2\xB7 Character"; break;
   case B_RES: snprintf(s, 32, "%dp", 2160 * RES_VAL[g_set.res] / 100); *val = s;
-    { char *e = b[k++ & 7]; snprintf(e, 32, "%d%%%s%s", RES_VAL[g_set.res], RES_VAL[g_set.res] >= 67 ? " Heavy" : "", g_set.res != g_res_boot ? " (restart)" : ""); *extra = e; } break;
+    { char *e = b[k++ & 7]; snprintf(e, 32, "%d%%%s%s", RES_VAL[g_set.res], RES_VAL[g_set.res] >= 67 ? menu_tr(" Heavy") : "", g_set.res != g_res_boot ? menu_tr(" (restart)") : ""); *extra = e; } break;
   case B_DYN: *val = g_res_dyn ? "On" : "Off"; if (g_res_dyn && RES_VAL[g_res_boot] > 50) { int n = snprintf(s, 32, "%d%%", RES_VAL[g_res_boot]); for (int q = 60; q >= 50; q -= 5) if (q < RES_VAL[g_res_boot] && n < 26) n += snprintf(s + n, 32 - n, "/%d%%", q); *extra = s; } break;   /* (RC9) real: your resolution <-> 50% when the game is late */
   case B_SHARP: if (g_set.sharp) { snprintf(s, 32, "%d", g_set.sharp); *val = s; } else *val = "Off"; break;
   case B_OUT:   /* (RC9) XRS runs only with a 4K output (the PS5 scales it down for a 1080p/1440p TV): 1080p/1440p greyed */
@@ -497,7 +497,7 @@ static void big_build(void) {
   static struct v13_row rows[24]; static struct v13_view v;
   for (int i = 0; i < n && i < 24; i++) {
     const char *val, *ex; int dim; big_value(R[i].id, &val, &ex, &dim);
-    rows[i] = (struct v13_row){R[i].kind, R[i].label, R[i].kind == V13_ROW ? val : 0, ex, dim, big_chg(R[i].id),
+    rows[i] = (struct v13_row){R[i].kind, menu_tr(R[i].label), R[i].kind == V13_ROW ? val : 0, menu_tr(ex), dim, big_chg(R[i].id),
       0, !big_bool(R[i].id), 0, 0 };   /* vdim: grey value, row still selectable; multi: arrows */
     if (R[i].kind == V13_ADV) rows[i].extra = ex;
   }
@@ -505,17 +505,19 @@ static void big_build(void) {
   v.tab = g_btab; v.rows = rows; v.n = n; v.focus = g_bfocus; v.style = 2;
   v.engine = !g_set.fg ? "Off" : g_set.modo == 8 ? big_eng_row(eng_cur()) : gen_name();   /* (RC14) MihawkGen in XRS Sync timing shows as MihawkGen */
   if (g_eng_pend >= 0) v.engine = big_eng_row(g_eng_pend);   /* (RC12) preview until X */   /* Off = frame_gen 0 (same switch as the short menu and the shortcut) */
+  v.engine = menu_tr(v.engine);
   v.eng_tag = g_eng_pend >= 0 ? "Pending" : eng_cur() == 8 ? "Default" : 0;   /* (RC13) */
   v.eng_sub = !g_set.fg ? "Frame generation off  \xC2\xB7  30 FPS" : g_set.modo == 8 ? "30 \xE2\x86\x92 60 FPS  \xC2\xB7  no added input lag" : "30 \xE2\x86\x92 60 FPS";
+  v.eng_tag = menu_tr(v.eng_tag); v.eng_sub = menu_tr(v.eng_sub);
   const char *t, *l[4]; big_help(R[g_bfocus].id, &t, l);
-  if (*g_msg) { const char *m = g_msg; while (*m == ' ') m++; t = R[g_bfocus].label; l[0] = m; l[1] = l[2] = l[3] = 0; }
+  if (*g_msg) { const char *m = g_msg; while (*m == ' ') m++; t = R[g_bfocus].label; l[0] = menu_message(m); l[1] = l[2] = l[3] = 0; }
   if (!t) { t = R[g_bfocus].label; l[0] = (rows[g_bfocus].dim) ? "~Coming soon" : 0; }
-  v.ptit = t; v.nptxt = 0; for (int i = 0; i < 4; i++) if (l[i]) v.ptxt[v.nptxt++] = l[i];
+  v.ptit = menu_tr(t); v.nptxt = 0; for (int i = 0; i < 4; i++) if (l[i]) v.ptxt[v.nptxt++] = menu_tr(l[i]);
   v.fps_panel = g_btab == 0 && R[g_bfocus].id == B_ENG && g_set.fg;   /* no 30 -> 60 card while frame generation is off */
   v.load_ms = g_bmid_ok && g_set.modo == 8 && !(g_btab == 0 && R[g_bfocus].id == B_ENG) ? g_bmid_ms : -1;   /* budget bar: measured mid-frame cost */
   v.confirm = g_bconfirm;
   if (g_bconfirm == 2) { static char l1[80]; int c = eng_cur();   /* (RC13) engine switch box */
-    snprintf(l1, sizeof l1, "Engine changes from %s to %s.", big_eng_name(c), big_eng_name(g_eng_pend)); v.cf_l1 = l1; }
+    snprintf(l1, sizeof l1, menu_tr("Engine changes from %s to %s."), menu_tr(big_eng_name(c)), menu_tr(big_eng_name(g_eng_pend))); v.cf_l1 = l1; }
   v.proj_ms = v.load_ms >= 0 ? big_proj(R[g_bfocus].id) : -1;
   v13_draw(&v);
 }

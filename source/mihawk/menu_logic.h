@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "menu_zh.h"
 
 /* scePadReadState buttons */
 #define BT_UP 0x10u
@@ -133,6 +134,7 @@ static int cfg_int(const char *l, const char *key, int *out) {
 }
 static int g_cfg13, g_cfg18; static void cfg13_migrate(void);   /* (RC13) menu_big.h */
 static void settings_load(void) {
+  menu_en = 0;
   { FILE *t = fopen("/data/lpz/tv_res.txt", "r"); if (t) { if (fscanf(t, "%d", &g_tv_res) != 1) g_tv_res = 0; fclose(t); } }   /* Auto */
   FILE *c = fopen(CFG_PATH, "r"); int have_preset = 0, have_file = c != 0; g_cfg21 = g_bvh_seen = g_lod_seen = g_refl_seen = g_rtsh_seen = 0;
   if (c) {
@@ -168,6 +170,10 @@ static void settings_load(void) {
       if (cfg_int(l, "res_1440", &v)) g_res1440 = v;
       if (cfg_int(l, "saida_cb", &v)) g_saida_cb = v != 0;
       if (cfg_int(l, "ui_1440", &v)) g_ui1440 = v != 0;
+      if (!strncmp(l, "lang=", 5)) {
+        const char *lang = l + 5;
+        menu_en = !strncmp(lang, "en", 2) && lang[2 + strspn(lang + 2, " \t\r\n")] == 0;
+      }
       big_cfg_line(l);
     }
     fclose(c);
@@ -203,6 +209,7 @@ static void settings_save(void) {
 #endif
     if (g_saida_cb >= 0) fprintf(c, "saida_cb=%d\n", g_saida_cb);
     if (g_ui1440 >= 0) fprintf(c, "ui_1440=%d\n", g_ui1440);
+    fprintf(c, "lang=%s\n", menu_en ? "en" : "zh");
     big_cfg_save(c);
     fflush(c); fsync(fileno(c)); fclose(c);
     rename(CFG_PATH ".tmp", CFG_PATH);
@@ -380,6 +387,23 @@ static const char *combo_pretty(int i) {   /* "L1+R1+Right" -> "L1 + R1 + Right"
 }
 #include "menu_tabs.h"
 static int preset_next(void); static void big_preset_set(int pr); static const char *big_preset_name(void);   /* menu_big.h */
+// The original help/messages are also consumed by the web page. Build
+// translated copies of formatted strings here, never in those shared buffers.
+static const char *menu_message(const char *msg) {
+  static char text[128];
+  if (menu_en) return msg;
+  int res;
+  if (!strncmp(msg, "Sent! Your ID: ", 15))
+    snprintf(text, sizeof text, menu_tr("Sent! Your ID: %s"), g_player_id);
+  else if (!strncmp(msg, "Ready: ", 7))
+    snprintf(text, sizeof text, menu_tr("Ready: %s"), msg + 7);
+  else if (sscanf(msg, "Not at %dp:", &res) == 1 && strchr(msg, ':'))
+    snprintf(text, sizeof text, menu_tr("Not at %dp: %s"), res, strchr(msg, ':') + 1);
+  else if (sscanf(msg, "Lossless at %dp:", &res) == 1)
+    snprintf(text, sizeof text, menu_tr("Lossless at %dp: make a new lossless.pack"), res);
+  else return menu_tr(msg);
+  return text;
+}
 static void menu_view_tabs(struct mt_view *v) {
   static char val[4][48]; const char *msg = g_msg; while (*msg == ' ') msg++;
   memset(v, 0, sizeof *v);
@@ -415,7 +439,7 @@ static void menu_view_tabs(struct mt_view *v) {
     case AV_FIX: TR(MT_VALUE, 0, 0, 0, 0, 0, 0, "Image fixes", g_set.fx == (int)FX_FULL ? "Full" : g_set.fx == (int)FX_PERF ? "Light" : "Custom"); break;
     case AV_NAT: { const char *tv = g_tv_res == 1440 ? "Auto (1440p)" : g_tv_res == 1080 || g_tv_res == 720 ? "Auto (1080p)" : g_tv_res == 2160 ? "Auto (4K)" : "Auto";
       if (g_set.modo == 8) { TR(MT_VALUE, 0, 1, 0, 1, 0, 0, "Output resolution", "4K (XRS)"); break; }   /* XRS only runs at 4K */
-      snprintf(val[3], sizeof val[3], "%s%s", g_saida == -1 ? tv : g_saida == 1080 ? "1080p" : g_saida == 1440 ? "1440p" : "4K", g_saida != g_saida_boot ? " (restart)" : "");
+      snprintf(val[3], sizeof val[3], "%s%s", g_saida == -1 ? menu_tr(tv) : g_saida == 1080 ? "1080p" : g_saida == 1440 ? "1440p" : "4K", g_saida != g_saida_boot ? menu_tr(" (restart)") : "");
       TR(MT_VALUE, 0, 0, (uint8_t)(g_saida != g_saida_boot), 0, 0, 0, "Output resolution", val[3]); } break;
     case AV_RES: snprintf(val[1], sizeof val[1], "%d%%", RES_VAL[g_set.res]);
       TR(MT_VALUE, 0, 0, (uint8_t)(g_set.res != g_res_boot || RES_VAL[g_set.res] <= 50), 0, 0, 0, "Render resolution", val[1]); break;
@@ -429,8 +453,24 @@ static void menu_view_tabs(struct mt_view *v) {
     case AV_BIG: TR(MT_ACTION, 0, 1, 0, 1, 0, 0, "Full menu", "All settings"); break;
   }
   #undef TR
-  if (*msg) { v->help1 = msg; v->help2 = ""; v->help_warn = 0; } else { v->help1 = g_h1; v->help2 = g_h2; v->help_warn = g_hwarn; }
-  v->close_label = g_tab ? "Back" : "Close"; v->shortcut = combo_pretty(g_set.c_menu);
+  v->help1 = *msg ? menu_message(msg) : menu_tr(g_h1);
+  v->help2 = *msg ? "" : menu_tr(g_h2);
+  v->help_warn = *msg ? 0 : g_hwarn;
+  v->close_label = menu_tr(g_tab ? "Back" : "Close"); v->shortcut = menu_tr(combo_pretty(g_set.c_menu));
+  if (!menu_en) {
+    static char help[128];
+    for (int i = 0; i < v->n; ++i) {
+      v->r[i].label = menu_tr(v->r[i].label);
+      v->r[i].value = menu_tr(v->r[i].value);
+    }
+    if (!*msg && !g_page && g_sel == IT_FG) {
+      snprintf(help, sizeof help, menu_tr("Quick on/off: hold %s"), menu_tr(combo_pretty(g_set.c_fg)));
+      v->help2 = help;
+    } else if (!*msg && g_page && g_sel == AV_REPORT) {
+      snprintf(help, sizeof help, menu_tr("Your ID: %s  (tell it to the dev)"), g_player_id);
+      v->help2 = help;
+    }
+  }
 }
 static void menu_view(struct md_view *v) {
   int n = 0; static char val[4][48];

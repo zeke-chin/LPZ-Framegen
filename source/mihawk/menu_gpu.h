@@ -1,6 +1,6 @@
 /* Copyright (C) 2026 LPZ — SPDX-License-Identifier: GPL-3.0-or-later */
 /* GPU-drawn menu: the injector builds a small draw list (shapes + glyphs, a few KB) and the ovmenu2
- * compute pass draws it every frame. The glyph atlas (Inter, menu_atlas.h) is uploaded once.
+ * compute pass draws it every frame. The glyph atlas (Inter + Noto Sans CJK SC, menu_atlas_sc.h) is uploaded once.
  * Coordinates are 4K output pixels. The list carries a tile grid (MG_TILE px) so each pixel only
  * looks at the commands of its tile.
  * Buffer layout (u32 words):
@@ -11,7 +11,19 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
-#include "menu_atlas.h"
+#include "menu_atlas_sc.h"
+#include "menu_zh.h"
+// EX, EX1080 and EX1440: 468480 readable words, then three 64 KiB
+// list slots and two blur images inside the 0x6d0000 panel allocation.
+_Static_assert(MG_AW == 2048 && sizeof MG_ATLAS <= 468480u * 4, "menu atlas descriptor");
+_Static_assert(sizeof MG_ATLAS <= 0x1d0000 && 0x1d0000 + 0x30000 + 2 * 0x90000 <= 0x6d0000,
+               "menu image bounds");
+
+// Even counting both languages, glyph metrics and the two 128-byte
+// formatting buffers, the menu data fits in the previous R8 atlas alone.
+_Static_assert(sizeof menu_strings / sizeof *menu_strings == MG_STRINGS, "rerun mkmenu.py");
+_Static_assert(sizeof MG_ATLAS + MG_TABLE_BYTES + sizeof menu_strings + MG_TEXT_BYTES +
+               sizeof menu_en + 2 * 128 <= 1873920u, "menu data budget");
 
 #define MG_W 3840
 #define MG_H 2160
@@ -47,10 +59,24 @@ static uint32_t mg_utf8(const char **s) {
   else if (c >= 0xC0) { c = (c & 31) << 6 | (p[0] & 63); p += 1; }
   *s = (const char *)p; return c;
 }
-static const struct mg_glyph *mg_find(int f, uint32_t cp) {
+static const struct mg_glyph *mg_lookup(int f, uint32_t cp) {
   const struct mg_font *F = &MG_FONTS[f];
-  for (int i = 0; i < F->ncp; i++) if (F->cp[i] == cp) return &F->g[i];
+  int lo = 0, hi = F->ncp;
+  while (lo < hi) {
+    int i = (lo + hi) / 2;
+    if (F->cp[i] == cp) return &F->g[i];
+    if (F->cp[i] < cp) lo = i + 1; else hi = i;
+  }
   return 0;
+}
+static const struct mg_glyph *mg_find(int f, uint32_t cp) {
+  if (cp < 0x2000 || f == MGF_SYM || cp == 0x203a || cp == 0x2192)
+    return mg_lookup(f, cp);
+  const struct mg_glyph *g = 0;
+  if (f == MGF_S16 || f == MGF_S17 || f == MGF_R17) g = mg_lookup(MGF_ZH30, cp);
+  if (f == MGF_S24 || f == MGF_S26 || f == MGF_S28 || f == MGF_R28 || f == MGF_B32)
+    g = mg_lookup(MGF_ZH46, cp);
+  return g ? g : mg_lookup(MGF_ZH36, cp);
 }
 static float mg_text_w(int f, const char *s) { float w = 0; while (*s) { const struct mg_glyph *g = mg_find(f, mg_utf8(&s)); if (g) w += g->adv; } return w; }
 /* anchors as in PIL: 'l'/'m'/'r' horizontal; 's' baseline, 'a' ascender top, 'm' middle */

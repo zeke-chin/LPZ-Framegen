@@ -388,6 +388,7 @@ Shaders are compiled for gfx1030 with Mesa RADV. The payloads build with the [ps
 - **Darkatek7** and **danzig666**, for the HDR findings (display format, third buffer, testing notes) in the issues and pull requests of this repository.
 - Game patch locations (resolution scale, motion blur, shadows, volumetrics, vignette, close and weather fixes) as found by **[leomars32012-cyber](https://github.com/leomars32012-cyber)**. No code from that project is included.
 - **[opengnm-psbc](https://github.com/PS4-OpenGNM/opengnm-psbc)** (MIT), built on **Mesa** (MIT), with the PS5 patch from **ps5-opengl** (GPL-3.0); **[Pyodide](https://pyodide.org)** (MPL-2.0) runs the builder's Python in the browser.
+- The Simplified Chinese in-game menu uses **[Noto Sans CJK SC Medium](https://github.com/notofonts/noto-cjk/tree/Sans2.004)** by Adobe and Google (SIL Open Font License 1.1, [license](third_party/NotoSansCJK-LICENSE.txt)). See [language selection and atlas generation](docs/MENU_ZH.md).
 - The menu uses the **Inter** font (SIL Open Font License 1.1; see `third_party/Inter-LICENSE.txt`).
 - **Kuri - LPZ** ([github.com/kuribox/LPZ-kuri](https://github.com/kuribox/LPZ-kuri), GPL-3.0): placing LPZ's code at the end of the game's `.eh_frame` and the VI-Patch option checks, so both run together (v1.3.2).
 - **[ViceTuner](https://github.com/HSgod/ViceTuner)** (GPL-3.0): the draw distance patch and part of the graphics patches come from its published patch data (v2.0).

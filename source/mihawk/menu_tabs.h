@@ -97,12 +97,12 @@ static int mt_render(uint32_t *buf, int w, int h, const struct mt_view *v) {
   /* title: symbol + LPZ Framegen, version on the right, all centred on the same 96 px line */
   { int yc = y + 48, base_y = md_base(&F_TITLE_B, yc);
     int tx = x + md_mask(&MB_SYM, x, yc - MB_SYM.h / 2, C_ACC, 1) + 20;
-    if (v->tab) md_text(&F_TITLE_S, tx, base_y, "Settings", 0, C_WHITE, 1);
+    if (v->tab) md_text(&F_TITLE_S, tx, base_y, menu_tr("Settings"), 0, C_WHITE, 1);
     else { tx += md_text(&F_TITLE_B, tx, base_y, "LPZ", 0, C_WHITE, 1) + 14; md_text(&F_TITLE_S, tx, base_y, "Framegen", 0, C_WHITE, 1); }
     if (v->version) { int vw = md_text_w(&F_VER, v->version) + 40;
       md_rrect_stroke(xr - vw, yc - 24, xr, yc + 24, 24, 2, C_DIM, 0.8f); md_text(&F_VER, xr - vw / 2, md_base(&F_VER, yc), v->version, 2, C_DIM, 1); }
     if (v->compact || v->powered) { int px = x + MB_SYM.w + 20, by = y + 96 + 30;   /* "powered by XRS" aligned with the title text */
-      px += md_text(&F_DESC, px, by, "powered by ", 0, C_DIM, 1);
+      px += md_text(&F_DESC, px, by, menu_tr("powered by "), 0, C_DIM, 1);
       px += md_mask(&MB_X_SM, px, by - MB_X_SM.h, C_ACC, 1) + 3;
       md_text(&F_VALUE, px, by, "RS", 0, C_WHITE, 1); } }
   y += 96 + 16 + (v->compact || v->powered ? 44 : 0);
@@ -114,19 +114,19 @@ static int mt_render(uint32_t *buf, int w, int h, const struct mt_view *v) {
       int nx = x + 40; int nw = md_text(&F_TITLE_B, nx, md_base(&F_TITLE_B, yc - 10), on ? "60" : "30", 0, on ? 0.125f : 0.478f, on ? 0.839f : 0.518f, on ? 0.910f : 0.573f, 1);
       if (on) md_text(&F_SMALL, nx + nw / 2, md_base(&F_SMALL, yc + 40), "FPS", 2, C_ACC, 1); else md_text(&F_SMALL, nx + nw / 2, md_base(&F_SMALL, yc + 40), "FPS", 2, C_DIM, 1);
       int dx = nx + nw + 36; md_rrect(dx, yc - 44, dx + 2, yc + 44, 1, 1, 1, 1, 0.08f); int tx = dx + 36;
-      if (on) md_text(&F_LABEL, tx, md_base(&F_LABEL, yc - 22), "Frame generation", 0, C_WHITE, 1); else md_text(&F_LABEL, tx, md_base(&F_LABEL, yc - 22), "Frame generation", 0, C_DIM, 1);
+      if (on) md_text(&F_LABEL, tx, md_base(&F_LABEL, yc - 22), menu_tr("Frame generation"), 0, C_WHITE, 1); else md_text(&F_LABEL, tx, md_base(&F_LABEL, yc - 22), menu_tr("Frame generation"), 0, C_DIM, 1);
       { int bw = 88, bh = 40, by = yc + 12;
-        if (on) { md_rrect(tx, by, tx + bw, by + bh, bh / 2, C_ACC, 1); md_text(&F_SMALL, tx + bw / 2, md_base(&F_SMALL, by + bh / 2), "ON", 2, 0.043f, 0.051f, 0.071f, 1); }
-        else { md_rrect_stroke(tx, by, tx + bw, by + bh, bh / 2, 2, C_DIM, 1); md_text(&F_SMALL, tx + bw / 2, md_base(&F_SMALL, by + bh / 2), "OFF", 2, C_DIM, 1); } }
+        if (on) { md_rrect(tx, by, tx + bw, by + bh, bh / 2, C_ACC, 1); md_text(&F_SMALL, tx + bw / 2, md_base(&F_SMALL, by + bh / 2), menu_tr("ON"), 2, 0.043f, 0.051f, 0.071f, 1); }
+        else { md_rrect_stroke(tx, by, tx + bw, by + bh, bh / 2, 2, C_DIM, 1); md_text(&F_SMALL, tx + bw / 2, md_base(&F_SMALL, by + bh / 2), menu_tr("OFF"), 2, C_DIM, 1); } }
       { int w = 132, h = 68, k = 26, rx = xr - 32;
         if (on) md_rrect(rx - w, yc - h / 2, rx, yc + h / 2, h / 2, C_ACC, 1); else md_rrect(rx - w, yc - h / 2, rx, yc + h / 2, h / 2, C_OFF, 1);
         float kx = on ? rx - h / 2 : rx - w + h / 2;
         if (on) md_rrect(kx - k, yc - k, kx + k, yc + k, k, 0.043f, 0.051f, 0.071f, 1); else md_rrect(kx - k, yc - k, kx + k, yc + k, k, C_DIM, 1); }
       y += MT_FGB + MT_GAP; }
     else { int yc = y + MT_ROW / 2; if (v->focus == 1) mt_sel(x - 24, yc, xr + 24, MT_ROW - 8);
-      md_text(&F_LABEL, x, md_base(&F_LABEL, yc), "Frame generation", 0, C_WHITE, 1); mt_toggle(xr, yc, v->fg); y += MT_ROW; }
+      md_text(&F_LABEL, x, md_base(&F_LABEL, yc), menu_tr("Frame generation"), 0, C_WHITE, 1); mt_toggle(xr, yc, v->fg); y += MT_ROW; }
     { int yc = y + MT_ROW / 2, sel = v->focus == 2; if (sel) mt_sel(x - 24, yc, xr + 24, MT_ROW - 8);   /* engine: compact row */
-      md_text(&F_LABEL, x, md_base(&F_LABEL, yc), "Engine", 0, C_WHITE, 1);
+      md_text(&F_LABEL, x, md_base(&F_LABEL, yc), menu_tr("Engine"), 0, C_WHITE, 1);
       float ca = sel ? 1.0f : 0.45f; int vr = v->eng_lock ? xr : xr - 36; if (!v->eng_lock) md_chevron(xr - 8, yc, 1, C_ACC, ca);   /* arrows always visible: the value can be changed */
       int vw = mt_name(&F_LABEL, &MB_X_BIG, vr, md_base(&F_LABEL, yc), v->engine, 1, C_WHITE, 1);   /* same weight as the label */
       if (!v->eng_lock) md_chevron(vr - vw - 28, yc, -1, C_ACC, ca);
@@ -139,8 +139,8 @@ static int mt_render(uint32_t *buf, int w, int h, const struct mt_view *v) {
       int vw = md_text(&F_LABEL, vr, md_base(&F_LABEL, yc), r->value ? r->value : "", 1, C_WHITE, 1);
       md_chevron(vr - vw - 28, yc, -1, C_ACC, ca); y += MT_ROW; }
     { int yc = y + MT_ROW / 2, sel = v->focus == fo; if (sel) mt_sel(x - 24, yc, xr + 24, MT_ROW - 8);   /* opens the big menu */
-      md_text(&F_LABEL, x, md_base(&F_LABEL, yc), "Full menu", 0, C_WHITE, 1);
-      md_text(&F_VALUE, xr - 36, md_base(&F_VALUE, yc), "All settings", 1, C_DIM, 1); md_chevron(xr - 8, yc, 1, C_ACC, sel ? 1.0f : 0.45f); y += MT_ROW; }
+      md_text(&F_LABEL, x, md_base(&F_LABEL, yc), menu_tr("Full menu"), 0, C_WHITE, 1);
+      md_text(&F_VALUE, xr - 36, md_base(&F_VALUE, yc), menu_tr("All settings"), 1, C_DIM, 1); md_chevron(xr - 8, yc, 1, C_ACC, sel ? 1.0f : 0.45f); y += MT_ROW; }
   } else {
     int i0 = 0;
     if (v->compact && v->n > 0) {   /* first row (frame generation): a card that lights up when on */
@@ -160,8 +160,8 @@ static int mt_render(uint32_t *buf, int w, int h, const struct mt_view *v) {
       int tx = dx + 36;
       if (on) md_text(&F_LABEL, tx, md_base(&F_LABEL, yc - 22), r->label, 0, C_WHITE, 1); else md_text(&F_LABEL, tx, md_base(&F_LABEL, yc - 22), r->label, 0, C_DIM, 1);
       { int bw = 88, bh = 40, by = yc + 12;
-        if (on) { md_rrect(tx, by, tx + bw, by + bh, bh / 2, C_ACC, 1); md_text(&F_SMALL, tx + bw / 2, md_base(&F_SMALL, by + bh / 2), "ON", 2, 0.043f, 0.051f, 0.071f, 1); }
-        else { md_rrect_stroke(tx, by, tx + bw, by + bh, bh / 2, 2, C_DIM, 1); md_text(&F_SMALL, tx + bw / 2, md_base(&F_SMALL, by + bh / 2), "OFF", 2, C_DIM, 1); } }
+        if (on) { md_rrect(tx, by, tx + bw, by + bh, bh / 2, C_ACC, 1); md_text(&F_SMALL, tx + bw / 2, md_base(&F_SMALL, by + bh / 2), menu_tr("ON"), 2, 0.043f, 0.051f, 0.071f, 1); }
+        else { md_rrect_stroke(tx, by, tx + bw, by + bh, bh / 2, 2, C_DIM, 1); md_text(&F_SMALL, tx + bw / 2, md_base(&F_SMALL, by + bh / 2), menu_tr("OFF"), 2, C_DIM, 1); } }
       /* right: large switch */
       { int w = 132, h = 68, k = 26, rx = xr - 32;
         if (on) md_rrect(rx - w, yc - h / 2, rx, yc + h / 2, h / 2, C_ACC, 1); else md_rrect(rx - w, yc - h / 2, rx, yc + h / 2, h / 2, C_OFF, 1);
@@ -195,8 +195,8 @@ static int mt_render(uint32_t *buf, int w, int h, const struct mt_view *v) {
   y += 2 * 44 + 16;
   md_rrect(x, y, xr, y + 2, 1, 1, 1, 1, 0.07f);
   { int ky = y + 22, kx = x;
-    md_key(kx, ky, 1); kx += 68; kx += md_text(&F_KEYS, kx, md_base(&F_KEYS, ky + 26), "Select", 0, C_DIM, 1) + 48;
-    md_key(kx, ky, 0); kx += 68; md_text(&F_KEYS, kx, md_base(&F_KEYS, ky + 26), v->close_label ? v->close_label : "Close", 0, C_DIM, 1);
+    md_key(kx, ky, 1); kx += 68; kx += md_text(&F_KEYS, kx, md_base(&F_KEYS, ky + 26), menu_tr("Select"), 0, C_DIM, 1) + 48;
+    md_key(kx, ky, 0); kx += 68; md_text(&F_KEYS, kx, md_base(&F_KEYS, ky + 26), v->close_label ? v->close_label : menu_tr("Close"), 0, C_DIM, 1);
     if (v->shortcut) md_text(&F_KEYS, xr, md_base(&F_KEYS, ky + 26), v->shortcut, 1, C_FAINT, 1); }
   return ph + 2 * MD_MARGIN;
 }

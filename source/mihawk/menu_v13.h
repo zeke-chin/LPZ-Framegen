@@ -39,12 +39,32 @@ static void v_chev(float xa, float xb, float cy, uint32_t c) {   /* < or > 3 px 
 }
 static float v_text(int f, float x, float y, const char *s, const char *anc, uint32_t c) { return mg_text(f, V2(x), V2(y), s, anc, c) / 2; }
 static float v_tw(int f, const char *s) { return mg_text_w(f, s) / 2; }
-static float v_tabw(int f, const char *s) { float w = 0, dw = v_tw(f, "0"); char b[2] = {0, 0}; for (; *s; s++) { b[0] = *s; w += (*s >= '0' && *s <= '9') ? dw : v_tw(f, b); } return w; }
-static float v_tab(int f, float x, float y, const char *s, const char *anc, uint32_t c) {   /* tabular digits: every digit takes the width of "0"; anc "la"/"mm"/"ra" */
-  float w = v_tabw(f, s), dw = v_tw(f, "0"); float x0 = anc[0] == 'm' ? x - w / 2 : anc[0] == 'r' ? x - w : x; char b[2] = {0, 0}; const char *a = anc[0] == 'm' ? "lm" : anc;
-  if (anc[0] == 'r') a = "la";
-  for (; *s; s++) { b[0] = *s; int dg = *s >= '0' && *s <= '9'; float cw = v_tw(f, b); v_text(f, dg ? x0 + (dw - cw) / 2 : x0, y, b, a, c); x0 += dg ? dw : cw; }
-  return w; }
+// Digit advances are tabular. Copy a whole UTF-8 scalar for non-digits.
+static float v_tabw(int f, const char *s) {
+  float w = 0;
+  while (*s) {
+    uint32_t cp = mg_utf8(&s);
+    const struct mg_glyph *g = mg_find(f, cp >= '0' && cp <= '9' ? '0' : cp);
+    if (g) w += g->adv / 2;
+  }
+  return w;
+}
+static float v_tab(int f, float x, float y, const char *s, const char *anc, uint32_t c) {
+  float w = v_tabw(f, s), dw = v_tw(f, "0");
+  float x0 = anc[0] == 'm' ? x - w / 2 : anc[0] == 'r' ? x - w : x;
+  const char *a = anc[0] == 'm' ? "lm" : anc[0] == 'r' ? "la" : anc;
+  while (*s) {
+    const char *start = s;
+    uint32_t cp = mg_utf8(&s);
+    char b[5] = {0};
+    memcpy(b, start, (size_t)(s - start));
+    int dg = cp >= '0' && cp <= '9';
+    float cw = v_tw(f, b);
+    v_text(f, dg ? x0 + (dw - cw) / 2 : x0, y, b, a, c);
+    x0 += dg ? dw : cw;
+  }
+  return w;
+}
 static float v_xrs(float x, float base, float cap, int fbold, uint32_t txt) {   /* brand X + "RS"; returns the width (1080p) */
   float s = cap / .72f, xw = .86f;
   mg_mask(cap > 17 ? 0xE002 : 0xE001, V2(x - s * .14f * xw), V2(base - cap - s * .14f), mg_rgba(32, 214, 232, 255));
@@ -72,8 +92,8 @@ static void v13_draw(const struct v13_view *v) {
   /* tabs */
   { float x = V_X0, ty = 150;
     v_text(MGF_S17, x, ty + 4, "L1", "la", V_DIM); x += 44;
-    for (int t = 0; t < V13_NTABS; t++) { int on = t == v->tab; float w = v_tw(MGF_S28, TABS[t]);
-      v_text(MGF_S28, x, ty, TABS[t], "la", on ? V_TX : V_MU);
+    for (int t = 0; t < V13_NTABS; t++) { int on = t == v->tab; float w = v_tw(MGF_S28, menu_tr(TABS[t]));
+      v_text(MGF_S28, x, ty, menu_tr(TABS[t]), "la", on ? V_TX : V_MU);
       if (on) v_box(x, ty + 44, x + w, ty + 47, V_AC);
       x += w + 46; }
     v_text(MGF_S17, x - 10, ty + 4, "R1", "la", V_DIM);
@@ -155,7 +175,7 @@ static void v13_draw(const struct v13_view *v) {
         float ax0 = isOn ? xb + bw / 2 : xb, ax1 = isOn ? xe : xb + bw / 2;
         if (!r->dim) v_box(ax0, cy - bh / 2, ax1 - 1, cy + bh / 2 - 1, V_AC); else v_box(ax0, cy - bh / 2, ax1 - 1, cy + bh / 2 - 1, mg_rgba(255, 255, 255, 30));
         v_box(xb, cy - bh / 2, xe - 1, cy - bh / 2, ln); v_box(xb, cy + bh / 2 - 1, xe - 1, cy + bh / 2 - 1, ln); v_box(xb, cy - bh / 2, xb, cy + bh / 2 - 1, ln); v_box(xe - 1, cy - bh / 2, xe - 1, cy + bh / 2 - 1, ln);
-        v_text(sec4 ? MGF_S16 : MGF_S17, xb + bw / 4, cy, "OFF", "mm", !isOn ? (r->dim ? V_MU : dk) : V_DIM); v_text(sec4 ? MGF_S16 : MGF_S17, xb + bw * 3 / 4, cy, "ON", "mm", isOn ? (r->dim ? V_MU : dk) : V_DIM);
+        v_text(sec4 ? MGF_S16 : MGF_S17, xb + bw / 4, cy, menu_tr("OFF"), "mm", !isOn ? (r->dim ? V_MU : dk) : V_DIM); v_text(sec4 ? MGF_S16 : MGF_S17, xb + bw * 3 / 4, cy, menu_tr("ON"), "mm", isOn ? (r->dim ? V_MU : dk) : V_DIM);
       } else if (isbool && v->style == 0) {   /* A: square checkbox + word */
         float ww = v_tw(MGF_S24, r->value), bs = 22, xe = xr - 10, xb = xe - ww - 12 - bs; uint32_t cc = r->dim ? V_DIM : isOn ? V_AC : V_MU; left = xb;
         if (isOn) { v_box(xb, cy - bs / 2, xb + bs - 1, cy + bs / 2 - 1, r->dim ? V_DIM : V_AC);
@@ -167,8 +187,11 @@ static void v13_draw(const struct v13_view *v) {
         v_text(isOn ? MGF_R22 : MGF_S24, xf, cy, "Off", "lm", isOn || r->dim ? V_DIM : V_TX); v_text(isOn ? MGF_S24 : MGF_R22, xn, cy, "On", "lm", isOn && !r->dim ? V_TX : V_DIM);
         if (!r->dim) { float ux = isOn ? xn : xf, uw = isOn ? wn : wf; v_box(ux, cy + 15, ux + uw, cy + 16, V_AC); }
       } else {
-        float tw = v_tw(vf, r->value); left = cx - tw / 2;
-        if (v->style >= 2) { tw = v_tabw(vf, r->value); left = cx - tw / 2; v_tab(vf, cx, cy, r->value, "mm", r->dim || r->vdim ? V_DIM : V_TX); }
+        const char *value = menu_tr(r->value);
+        // A bracketed share code or a long shortcut may need a smaller face.
+        if (!menu_en && v_tabw(vf, value) > 196) vf = MGF_S16;
+        float tw = v_tw(vf, value); left = cx - tw / 2;
+        if (v->style >= 2) { tw = v_tabw(vf, value); left = cx - tw / 2; v_tab(vf, cx, cy, value, "mm", r->dim || r->vdim ? V_DIM : V_TX); }
         else v_text(MGF_S24, cx, cy, r->value, "mm", r->dim || r->vdim ? V_DIM : V_TX);
         if (!r->dim) { v_chev(xl + 8, xl, cy, ca); v_chev(xr - 8, xr, cy, ca); } }
       if (differs) mg_ring(V2(left - 16) + 1, V2(cy) + 1, 3.5f, 7, V_AC);
@@ -178,7 +201,10 @@ static void v13_draw(const struct v13_view *v) {
   }
   /* right panel */
   { float px = 1290, pw = 500, yy = 286;
-    v_text(MGF_B32, px, 236, v->ptit, "la", V_TX);
+    // Align Latin acronyms with the 46 px CJK title face.
+    if (!menu_en)
+      v_text(MGF_S24, px, 241, v->ptit, "la", V_TX);
+    else v_text(MGF_B32, px, 236, v->ptit, "la", V_TX);
     for (int i = 0; i < v->nptxt; i++) { const char *t = v->ptxt[i]; uint32_t c = mg_rgba(205, 212, 218, 255);
       if (t[0] == '!') { t++; c = V_AC; } else if (t[0] == '~') { t++; c = mg_rgba(236, 172, 64, 255); }
       v_text(t != v->ptxt[i] ? MGF_S21 : MGF_R21, px, yy, t, "la", c); yy += 31; }
@@ -189,19 +215,19 @@ static void v13_draw(const struct v13_view *v) {
       mg_rect(V2(ax), V2(ay - 1.5f) + 1, V2(ax + 52) + 2, V2(ay + 2.5f) - 1, V_AC);
       mg_tri(VP(ax + 52), VP(ay - 9), VP(ax + 65), VP(ay), VP(ax + 52), VP(ay + 9), V_AC);
       v_text(MGF_B76, ax + 86, yy, "60", "la", V_TX); v_text(MGF_S24, ax + 86 + v_tw(MGF_B76, "60") + 12, yy + 45, "FPS", "la", V_TX);
-      yy += 108; v_text(MGF_R18, px, yy, "game", "la", V_DIM); v_text(MGF_R18, ax + 86, yy, "on your screen", "la", V_DIM);
-      yy += 46; v_text(MGF_R21, px, yy, "Added input lag", "la", V_MU); v_text(MGF_S21, px + pw - v_tw(MGF_S21, "None"), yy, "None", "la", V_TX);
+      yy += 108; v_text(MGF_R18, px, yy, menu_tr("game"), "la", V_DIM); v_text(MGF_R18, ax + 86, yy, menu_tr("on your screen"), "la", V_DIM);
+      yy += 46; v_text(MGF_R21, px, yy, menu_tr("Added input lag"), "la", V_MU); v_text(MGF_S21, px + pw - v_tw(MGF_S21, menu_tr("None")), yy, menu_tr("None"), "la", V_TX);
     } }
   /* impact label + load bar, in the right panel */
   { float px = 1290, pw = 500; static const char *LV[4] = {"", "Low", "Medium", "High"};
     uint32_t AM = mg_rgba(236, 172, 64, 255);
     if (v->impact > 0) {
       float yy = 286 + 31 * v->nptxt + 22;
-      v_text(MGF_R21, px, yy, "Performance impact", "la", V_MU);
+      v_text(MGF_R21, px, yy, menu_tr("Performance impact"), "la", V_MU);
       char b[32]; int pc = (int)(v->impact_ms / 8.0f * 100.0f + .5f); if (pc < 1) snprintf(b, sizeof b, "<1%%"); else snprintf(b, sizeof b, "+%d%%", pc);   /* 100%% of the budget = 8 ms */
       float xr = px + pw; v_text(MGF_S21, xr - v_tw(MGF_S21, b), yy, b, "la", V_TX);
-      float xl = xr - v_tw(MGF_S21, b) - 22 - v_tw(MGF_S21, LV[v->impact]);
-      v_text(MGF_S21, xl, yy, LV[v->impact], "la", v->impact == 3 ? AM : V_TX);
+      float xl = xr - v_tw(MGF_S21, b) - 22 - v_tw(MGF_S21, menu_tr(LV[v->impact]));
+      v_text(MGF_S21, xl, yy, menu_tr(LV[v->impact]), "la", v->impact == 3 ? AM : V_TX);
       for (int k = 0; k < 3; k++) { float bx = xl - 20 - (2 - k) * 9, bh = 6 + k * 5;   /* three small bars, like a signal icon */
         v_box(bx, yy + 21 - bh, bx + 5, yy + 21, k < v->impact ? (v->impact == 3 ? AM : V_AC) : mg_rgba(255, 255, 255, 40)); }
     }
@@ -210,7 +236,7 @@ static void v13_draw(const struct v13_view *v) {
        * much the focused option adds (or removes) if changed; the projected number is shown next to it. */
       float yy = 846, L = v->load_ms, P = v->proj_ms, MX = 16.7f;
       uint32_t c = L <= 9.0f ? V_AC : L <= 12.0f ? V_TX : AM, GR = mg_rgba(200, 206, 212, 120);
-      v_text(MGF_R21, px, yy, "Frame generation budget", "la", V_MU);
+      v_text(MGF_R21, px, yy, menu_tr("Frame generation budget"), "la", V_MU);
       char b[32]; snprintf(b, sizeof b, "%d%%", (int)(L / MX * 100.0f + .5f));
       int hp = P >= 0 && fabsf(P - L) >= 0.05f; float xr = px + pw;
       if (hp) { char q[24]; snprintf(q, sizeof q, "%d%%", (int)(P / MX * 100.0f + .5f));   /* "38% -> 22%": now, arrow, after the change (grey) */
@@ -224,7 +250,7 @@ static void v13_draw(const struct v13_view *v) {
         v_box(px, by, lo, by + 7, c); v_box(lo + 2, by, hi, by + 7, P > L ? GR : (c & 0x00ffffffu) | 0x55000000u); }   /* adds: grey; removes: same colour, dimmed */
       else v_box(px, by, xl, by + 7, c);
       for (int k = 0; k < 2; k++) { float tx = px + pw * (k ? 12.0f : 9.0f) / MX; v_box(tx, by - 4, tx + 1, by + 10, mg_rgba(255, 255, 255, 90)); }
-      v_text(MGF_R18, px, by + 22, L <= 12.0f ? "Gray adds, faded frees: the selected option." : "May stutter in heavy scenes.", "la", L <= 12.0f ? V_DIM : AM);
+      v_text(MGF_R18, px, by + 22, L <= 12.0f ? menu_tr("Gray adds, faded frees: the selected option.") : menu_tr("May stutter in heavy scenes."), "la", L <= 12.0f ? V_DIM : AM);
     } }
   /* footer: pad buttons */
   { v_hline(110, 1810, 990, 1, mg_rgba(255, 255, 255, 30)); float xx = 110;
@@ -235,7 +261,7 @@ static void v13_draw(const struct v13_view *v) {
       if (k == 0) { mg_line(VP(cx - 7), VP(cy - 7), VP(cx + 7), VP(cy + 7), 4, V_W); mg_line(VP(cx - 7), VP(cy + 7), VP(cx + 7), VP(cy - 7), 4, V_W); }
       else if (k == 1) mg_ring(V2(cx) + 1, V2(cy) + 1, 15, 4, V_W);
       else { mg_line(VP(cx), VP(cy - 9), VP(cx + 9), VP(cy + 7), 4, V_W); mg_line(VP(cx + 9), VP(cy + 7), VP(cx - 9), VP(cy + 7), 4, V_W); mg_line(VP(cx - 9), VP(cy + 7), VP(cx), VP(cy - 9), 4, V_W); }
-      v_text(MGF_R22, xx + 46, 1011, T[k], "la", V_W); xx += 70 + v_tw(MGF_R22, T[k]) + 30;
+      v_text(MGF_R22, xx + 46, 1011, menu_tr(T[k]), "la", V_W); xx += 70 + v_tw(MGF_R22, menu_tr(T[k])) + 30;
     } }
   /* confirmation box for triangle */
   if (v->confirm) {
@@ -243,14 +269,14 @@ static void v13_draw(const struct v13_view *v) {
     float bx0 = 660, by0 = 400, bx1 = 1260, by1 = 650;
     v_box(bx0, by0, bx1, by1, mg_rgba(16, 20, 26, 255)); v_box(bx0, by0, bx1, by0 + 3, V_AC);
     int eb = v->confirm == 2;
-    v_text(MGF_B32, bx0 + 44, by0 + 44, eb ? "Switch frame generation?" : "Restore all settings?", "la", V_TX);
-    v_text(MGF_R21, bx0 + 44, by0 + 100, eb ? (v->cf_l1 ? v->cf_l1 : "") : "Every option goes back to the recommended", "la", mg_rgba(205, 212, 218, 255));
-    v_text(MGF_R21, bx0 + 44, by0 + 131, eb ? "The game shows 30 FPS for 1-2 seconds." : "value. Your preset becomes Recommended.", "la", mg_rgba(205, 212, 218, 255));
+    v_text(MGF_B32, bx0 + 44, by0 + 44, eb ? menu_tr("Switch frame generation?") : menu_tr("Restore all settings?"), "la", V_TX);
+    v_text(MGF_R21, bx0 + 44, by0 + 100, eb ? (v->cf_l1 ? v->cf_l1 : "") : menu_tr("Every option goes back to the recommended"), "la", mg_rgba(205, 212, 218, 255));
+    v_text(MGF_R21, bx0 + 44, by0 + 131, eb ? menu_tr("The game shows 30 FPS for 1-2 seconds.") : menu_tr("value. Your preset becomes Recommended."), "la", mg_rgba(205, 212, 218, 255));
     float xx = bx0 + 44; static const char *T2[2] = {"Restore", "Cancel"}, *T3[2] = {"Switch", "Cancel"}; const char *const *TB = eb ? T3 : T2;
     for (int k = 0; k < 2; k++) { float cx = xx + 17, cy = by1 - 52;
       mg_ring(V2(cx) + 1, V2(cy) + 1, 34, 4, V_W);
       if (!k) { mg_line(VP(cx - 7), VP(cy - 7), VP(cx + 7), VP(cy + 7), 4, V_W); mg_line(VP(cx - 7), VP(cy + 7), VP(cx + 7), VP(cy - 7), 4, V_W); }
       else mg_ring(V2(cx) + 1, V2(cy) + 1, 15, 4, V_W);
-      v_text(MGF_R22, xx + 46, cy - 16, TB[k], "la", V_W); xx += 70 + v_tw(MGF_R22, TB[k]) + 40; }
+      v_text(MGF_R22, xx + 46, cy - 16, menu_tr(TB[k]), "la", V_W); xx += 70 + v_tw(MGF_R22, menu_tr(TB[k])) + 40; }
   }
 }

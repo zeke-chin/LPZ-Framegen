@@ -7,6 +7,7 @@
 #include <string.h>
 #include <math.h>
 #include "menu_font.h"
+#include "menu_gpu.h"
 #include "menu_brand.h"   /* LPZ symbol and XRS "X" masks */
 
 #define MD_MARGIN 60            /* transparent border around the panel (shadow) */
@@ -81,15 +82,37 @@ static int md_mask(const struct mb_mask *m, int x, int y, float r, float g, floa
   return m->w;
 }
 /* text */
+// Reuse the GPU atlas in CPU memory for the compact menu's CJK masks.
+// The original Inter glyphs keep their exact metrics and pixel data.
+static const struct mg_glyph *md_cjk(const struct mf_font *f, uint32_t c) {
+  return mg_find(f->size >= 40 ? MGF_S24 : f->size <= 28 ? MGF_S16 : MGF_R21, c);
+}
 static int md_text_w(const struct mf_font *f, const char *s) {
-  int w = 0; for (; *s; s++) { int c = (unsigned char)*s; if (c >= MF_FIRST && c <= MF_LAST) w += f->g[c - MF_FIRST].adv; } return w;
+  int w = 0;
+  while (*s) {
+    uint32_t c = mg_utf8(&s);
+    if (c >= MF_FIRST && c <= MF_LAST) w += f->g[c - MF_FIRST].adv;
+    else if (c > 255) { const struct mg_glyph *g = md_cjk(f, c); if (g) w += (int)g->adv; }
+  }
+  return w;
 }
 /* align: 0 left, 1 right (x = right edge), 2 centre. y = baseline */
 static int md_text(const struct mf_font *f, int x, int y, const char *s, int align, float r, float g, float b, float a) {
   int w = md_text_w(f, s);
   if (align == 1) x -= w; else if (align == 2) x -= w / 2;
-  for (; *s; s++) {
-    int c = (unsigned char)*s; if (c < MF_FIRST || c > MF_LAST) continue;
+  while (*s) {
+    uint32_t c = mg_utf8(&s);
+    if (c > 255) {
+      const struct mg_glyph *gl = md_cjk(f, c);
+      if (!gl) continue;
+      for (int j = 0; j < gl->h; j++) for (int i = 0; i < gl->w; i++) {
+        uint8_t cov = MG_ATLAS[(gl->ay + j) * MG_AW + gl->ax + i];
+        if (cov) md_px(x + gl->bx + i, y + gl->by + j, r, g, b, a * cov / 255.0f);
+      }
+      x += (int)gl->adv;
+      continue;
+    }
+    if (c < MF_FIRST || c > MF_LAST) continue;
     const struct mf_glyph *gl = &f->g[c - MF_FIRST];
     for (int j = 0; j < gl->h; j++) for (int i = 0; i < gl->w; i++) {
       uint8_t cov = MF_DATA[gl->off + j * gl->w + i];

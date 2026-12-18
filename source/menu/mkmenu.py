@@ -1,0 +1,134 @@
+"""Repack the original Inter masks and the menu's Noto Sans CJK SC subset."""
+# SPDX-License-Identifier: GPL-3.0-or-later
+from collections import defaultdict
+from hashlib import sha256
+from pathlib import Path
+import re
+import sys
+
+from PIL import Image, ImageFont
+
+ROOT = Path(__file__).resolve().parents[1] / 'mihawk'
+WIDTH, HEIGHT = 2048, 915  # EX_IMAGES[75] exposes 468480 words, including at 1080p/1440p
+FONT_SHA = 'ca094f6b0001fb048ca39ddd797a0cdb0179e1e55c6561e111c49c3e6a61d7b7'
+
+# Preserve the full sets for all overlay faces and variable strings. Restrict
+# large, fixed captions and unused prototype styles to their actual literals.
+CAPTIONS = {
+    'S42': 'LPZ Framegen', 'B76': '036', 'B21': '', 'S26': 'Frame genEngine',
+    'R28': ' Sync (Beta)', 'R20': 'Graphics',
+    'S28': 'Frame genAdvancedPatchesGame loadInterfaceShareTESTLosslessMihawkGen',
+    'R22': 'SelectBackReset to RecommendedSwitchRestoreCancel',
+}
+# One shared body face. Larger headings/rows and small switches get native
+# masks too. Fallback is always the complete set of Chinese menu characters.
+SIZES = {30: {'Small'}, 36: None, 46: {'Title', 'Tab', 'Value', 'ShortLabel'}}
+
+
+def charset():
+    groups = defaultdict(set)
+    seen = set()
+    text_bytes = 0
+    for line in (ROOT / 'menu_zh.h').read_text().splitlines():
+        if m := re.fullmatch(r'  /\* (\w+) \*/', line):
+            group = m[1]
+        if m := re.fullmatch(r'  \{"([^"]+)", "([^"]+)"\},', line):
+            if m[1] in seen:
+                raise ValueError('Duplicate translation: '+m[1])
+            seen.add(m[1])
+            # Counting escaped bytes literally is a conservative upper bound.
+            text_bytes += len(m[1].encode()) + len(m[2].encode()) + 2
+            groups[group].update(c for c in m[2] if ord(c) > 255 and c != '→')
+        elif line.lstrip().startswith('{"'):
+            raise ValueError('Malformed translation: '+line)
+    return groups, len(seen), text_bytes
+
+
+def generate(path):
+    if sha256(path.read_bytes()).hexdigest() != FONT_SHA:
+        raise ValueError('Expected NotoSansCJKsc-Medium.otf, Sans2.004')
+    src = (ROOT / 'menu_atlas.h').read_text()
+    data = src.split('MG_ATLAS[1873920] = {')[1].split('}')[0]
+    original = Image.frombytes('L', (WIDTH, HEIGHT), bytes(map(int, data.split(','))))
+    fonts, masks, glyphs = {}, {}, {}
+    for name, asc, desc in re.findall(r'\{MG_G_(\w+),0,MG_CP_\w+,\d+,(\d+),(\d+)\}', src):
+        fonts[name] = int(asc), int(desc)
+        cp = re.search(r'MG_CP_'+name+r'\[\d+\] = \{(.+?)\}', src)[1]
+        gl = re.search(r'MG_G_'+name+r'\[\d+\] = (.+?);', src)[1]
+        for c, rec in zip(map(int, cp.split(',')), re.findall(r'\{([^{}]+)\}', gl)):
+            if name in CAPTIONS and chr(c) not in CAPTIONS[name] + ' ':
+                continue
+            x, y, w, h, bx, by, adv = map(lambda v: int(float(v.rstrip('f'))), rec.split(','))
+            im = original.crop((x, y, x+w, y+h))
+            # Drop transparent margins, keeping the same baseline and advance.
+            if name != 'SYM' and (box := im.getbbox()):
+                im = im.crop(box)
+                bx += box[0]
+                by += box[1]
+            masks[name, c] = im
+            glyphs[name, c] = bx, by, adv
+    groups, entries, text_bytes = charset()
+    for size, selected in SIZES.items():
+        name = 'ZH'+str(size)
+        fonts[name] = size, 0
+        face = ImageFont.truetype(path, size, layout_engine=ImageFont.Layout.BASIC)
+        chars = set().union(*(groups[g] for g in selected or groups))
+        print(name, len(chars))
+        for c in sorted(chars):
+            mask, (x, y) = face.getmask2(c, mode='L', anchor='ls')
+            im = Image.frombytes('L', mask.size, bytes(mask))
+            box = im.getbbox()
+            if not box or bytes(mask) == bytes(face.getmask('\uffff', mode='L')):
+                raise ValueError('Missing glyph '+c)
+            masks[name, ord(c)] = im.crop(box)
+            glyphs[name, ord(c)] = x+box[0], y+box[1]+round(size*.08), size
+
+    out = Image.new('L', (WIDTH, HEIGHT))
+    coords = {}
+    # First-fit decreasing height. No padding: the shader reads individual
+    # R8 texels and bounds each command by its own integer mask rectangle.
+    shelves = []
+    height = 0
+    for key, im in sorted(masks.items(), key=lambda p: (-p[1].height, -p[1].width)):
+        for shelf in shelves:
+            if shelf[0] + im.width <= WIDTH:
+                break
+        else:
+            shelf = [0, height]
+            shelves.append(shelf)
+            height += im.height
+        x, y = shelf
+        coords[key] = x, y, im.width, im.height
+        out.paste(im, (x, y))
+        shelf[0] += im.width
+    print('atlas rows', height, '/', HEIGHT)
+    if height > HEIGHT:
+        raise ValueError('EX atlas overflow')
+    header = src[src.index('#pragma'):src.index('enum {')]
+    header = header.replace('#define MG_AH 915', f'#define MG_AH {height}')
+    lines = ['// Generated by source/menu/mkmenu.py. Inter and Noto Sans CJK SC (OFL 1.1).',
+             header,
+             'enum { '+', '.join('MGF_'+f for f in fonts)+', MG_NFONT };']
+    records = []
+    table_bytes = ["sizeof MG_FONTS"]
+    for f, (asc, desc) in fonts.items():
+        keys = sorted(k for k in masks if k[0] == f)
+        lines.append('static const uint16_t MG_CP_'+f+'[] = {'+','.join(str(k[1]) for k in keys)+'};')
+        lines.append('static const struct mg_glyph MG_G_'+f+'[] = {')
+        for k in keys:
+            lines.append('  {'+','.join(map(str, coords[k]+glyphs[k]))+'},')
+        lines.append('};')
+        table_bytes.extend([f'sizeof MG_CP_{f}', f'sizeof MG_G_{f}'])
+        records.append(f'  {{MG_G_{f},0,MG_CP_{f},{len(keys)},{asc},{desc}}},')
+    lines.extend(['static const struct mg_font MG_FONTS[MG_NFONT] = {', *records, '};',
+                  'enum { MG_TABLE_BYTES = ' + ' + '.join(table_bytes) + ' };',
+                  f'enum {{ MG_STRINGS = {entries}, MG_TEXT_BYTES = {text_bytes} }};',
+                  'static const uint8_t MG_ATLAS[MG_AW * MG_AH] = {'])
+    raw = out.tobytes()
+    for i in range(0, height*WIDTH, 128):
+        lines.append(','.join(map(str, raw[i:i+128]))+',')
+    (ROOT / 'menu_atlas_sc.h').write_text('\n'.join(lines)+'\n};\n')
+
+
+if __name__ == '__main__':
+    generate(Path(sys.argv[1]))
