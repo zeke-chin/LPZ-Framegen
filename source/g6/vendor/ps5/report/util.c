@@ -2,6 +2,7 @@
 #include "util.h"
 
 #include <pthread.h>
+#include <unistd.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +35,9 @@ void lg(const char *fmt, ...) {
     pthread_mutex_lock(&g_log_mx);
     fprintf(g_log, "[%6llu.%03llu] %s\n", (unsigned long long)(t / 1000), (unsigned long long)(t % 1000), b);
     fflush(g_log);
+#ifdef LPZ_G6
+    fsync(fileno(g_log));   /* the line must survive a console crash */
+#endif
     pthread_mutex_unlock(&g_log_mx);
 }
 

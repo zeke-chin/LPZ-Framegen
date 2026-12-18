@@ -86,3 +86,4 @@ G6_SUBS_DIR=../gta6-subs-ps5 ../gta6-subs-ps5/server/.venv/bin/python -Bu tests/
 | 下一局自动换成 MihawkGen | XRS 未满 15 s 游戏即被结束，崩溃保护把 `modo` 改为 `mihawkguard` | 复测前把 `config.txt` 改回 `modo=baixalat` |
 | 卡住的引擎进程仍占着上报端单实例端口，新会话上报端静默退出 | 同上一行的死锁 | 重启 PS5；不要强杀可能停在内核读写中的进程 |
 | 换版本后立刻开游戏，这一局没有 LPZ | 启动器自更新时若游戏已开，会等这局结束 | 等到 “LPZ ready” 通知后再开游戏 |
+| 加锁后两次开局在 XRS 加载阶段闪退，LPZ 日志为空 | 原因未知；疑似加载中就有路人台词，字幕在 XRS 就绪前进入 GPU | 加载遮罩（`g_veil`）撤掉前不调用 `g6_tick`；G6 关键步骤和上报端日志每行 `fsync` |

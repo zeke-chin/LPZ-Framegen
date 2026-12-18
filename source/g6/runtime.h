@@ -4,6 +4,8 @@
 #include "../shared/pool_constants.h"
 #include "budget.h"
 #include "pump.h"
+#include <stdarg.h>
+#include <unistd.h>
 #ifdef G6_EMBEDDED
 // Publication uses trylock, never waits for the report producer.
 int net_claim(uint32_t version);
@@ -11,6 +13,16 @@ void net_layer_unlock(void);
 #endif
 
 static g6_pump g6_tx;
+static unsigned g6_posts, g6_shows;
+// Synced to disk: on 12-18 two sessions with subtitles ended in a crash that left the LPZ log empty.
+static void g6_note(FILE *f, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fflush(f);
+    fsync(fileno(f));
+}
 static unsigned g6_epoch;
 static int g6_budget, g6_fault, g6_resume;
 static unsigned g6_clear;
@@ -48,7 +60,8 @@ static void g6_prepare(pid_t pid, FILE *f, const struct mh_state *s) {
     memcpy(control, gtavi_blend_isa, sizeof gtavi_blend_isa);
     if (upload(pid, base, control, sizeof control, f, "G6")) return;
     g6_base = base;
-    fprintf(f, "G6: native 4K XRS %s, %u tiles, generation %u\n", g_hdr ? "HDR" : "SDR", G6_CAPACITY, g6_epoch + 1);
+    g6_note(f, "G6: native 4K XRS %s, %u tiles, generation %u, base %#lx\n", g_hdr ? "HDR" : "SDR", G6_CAPACITY, g6_epoch + 1,
+            (unsigned long)base);
 }
 static int g6_write(pid_t pid, unsigned off, const void *src, unsigned len) {
     if (!g6_base || off < G6_POST || off > G6_CLEAN || len > G6_CLEAN - off || fg_stopped(pid)) return -1;
@@ -87,11 +100,13 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
     }
     if (enabled && !g6_output()) {
         if (fg_stopped(pid)) goto fail;
+        g6_note(f, "G6: starting report and output (loading veil lifted)\n");
         if (!g6_start()) {   // report.log stays silent when another report holds its single-instance port
-            fprintf(f, "G6: report did not start (another report running, or server.txt / audio init failed)\n");
+            g6_note(f, "G6: report did not start (another report running, or server.txt / audio init failed)\n");
             goto fail;
         }
         g6_set_output((++g6_epoch << 2) | (g_hdr << 1) | 1, pid);
+        g6_note(f, "G6: output %#x live\n", g6_output());
     }
 #ifdef G6_EMBEDDED
     // The solo DMA samples this clock with POST. Both generated passes
@@ -105,6 +120,8 @@ static void g6_tick(pid_t pid, FILE *f, uint64_t us) {
     if (fg_stopped(pid) || g6_read(pid, g6_base + G6_DONE, done, sizeof done)) goto fail;
     if (g6_tx.pending) {
         if (g6_seen(g6_tx.token, done)) {
+            if (++g6_shows <= 5 || g6_shows % 200 == 0)
+                g6_note(f, "G6: shown #%u token %#x after %lu us\n", g6_shows, g6_tx.token, (unsigned long)(us - g6_tx.started));
             g6_tx.pending = 0;
 #ifdef G6_EMBEDDED
             g6_tx.set_id = pic->set_id;
@@ -176,6 +193,9 @@ publish:
         return;
     }
     if (us < pic->due) { net_layer_unlock(); return; }
+    if (++g6_posts <= 20 || g6_posts % 200 == 0)
+        g6_note(f, "G6: post #%u token %#x tiles %u jobs %u bank %u pixels %u reuse %u bytes %u\n", g6_posts, g6_tx.token,
+                count, njobs, g6_tx.bank, g6_tx.pixel_bank, pic->reuse, bytes);
     int failed = (pic->animated && !g6_tx.animated && g6_write(pid, G6_CLOCK, &clock_ms, 4)) ||
                  g6_write(pid, G6_POST, &g6_tx.token, 4);
     net_layer_unlock();
@@ -194,7 +214,7 @@ late:
     // and wait for a clear to retire before accepting a new output epoch.
     g6_resume = 1;
     g6_finish(0);
-    fprintf(f, "G6: display timeout, waiting for real frames\n");
+    g6_note(f, "G6: display timeout, waiting for real frames\n");
     return;
 fail:
     g6_set_output(0, 0);
@@ -202,5 +222,5 @@ fail:
     if (pic) g6_finish(0);
     unsigned zero = 0;
     g6_write(pid, G6_POST, &zero, 4);
-    fprintf(f, "G6: stopped subtitle delivery after transfer error\n");
+    g6_note(f, "G6: stopped subtitle delivery after transfer error\n");
 }

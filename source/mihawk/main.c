@@ -3902,7 +3902,8 @@ int main(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         menu_tick(pid, b, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, f);
 #ifdef LPZ_G6
-        if (s.stage == 5 && !s.req_stop && !s.disp_trip && !s.rest_hold && g_gone_pid != pid)
+        /* not under the loading veil: the first subtitle layer must not reach the GPU while XRS is still loading */
+        if (s.stage == 5 && !s.req_stop && !s.disp_trip && !s.rest_hold && g_gone_pid != pid && !g_veil)
           g6_tick(pid, f, (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000);
 #endif
         menu_present(pid, f, &s, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
