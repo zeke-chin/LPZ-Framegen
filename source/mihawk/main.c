@@ -428,6 +428,9 @@ static void dump(pid_t pid, uint64_t va, uint64_t len, const char *path) {
   free(b);
 }
 
+#ifdef LPZ_G6
+#include "../g6/render.h"
+#endif
 #include "lsfg_build.h"
 /* List hook: replaces game GOT entries with sub.c (code in executable padding, data at the end of the staging area). */
 static uint64_t g_sub_orig, g_sub_stg, g_sub_vec, g_sub_code; static int g_sub_rc = 1;
@@ -1119,6 +1122,9 @@ static int xc_ok(FILE *f) {
   if (g_gdk >= 0 && g_gdk_off < b && g_gdk_off + OUT_SZ(GDK) > a) bad = 1;
   if (bad) fprintf(f, "codigo extra: sem espaco em %#x+%#x (contador %#lx guard %#lx)\n", XC_OFF, XC_LEN, (unsigned long)g_ovk_off, (unsigned long)g_gdk_off);
   return !bad; }
+#ifdef LPZ_G6
+#include "../g6/runtime.h"
+#endif
 static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
   g_va = s->va; g_lp = LP_PIPES[s->pipe_kind - 1];
   if (g_combo_act) remove(CB_GUARD);   /* leaving a combo session that ran (or is being rebuilt): the next upload sets it again */
@@ -1134,6 +1140,9 @@ static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
     if (g_combo_ok) g_lp = &EXL; else fprintf(f, "combo: recusado (%s), fica o XRS\n", g_combo_why);
   }
   cb_menu_sync();
+#ifdef LPZ_G6
+  g6_prepare(pid, f, s);
+#endif
   const uint64_t offt = g_lp == &EXL ? EX.off_tables : g_lp->off_tables;   /* free code space ends where EX's tables start (EXL's tables live in dead image space) */
   g_sync_pipe = 0; for (uint32_t p = 0; p < g_lp->npasses; p++) if (g_lp->passes[p].mode == 10) g_sync_pipe = 1;
   g_vg_hold = 0;
@@ -1223,6 +1232,14 @@ static int lsfg_upload(pid_t pid, FILE *f, struct mh_state *s) {
   fprintf(f, "LSFG listas: %u %u %u / %u %u %u  so jogo %u %u palavras (fluxo %dx%d)\n", s->slot_words[0], s->slot_words[1], s->slot_words[2],
           s->slot_words[3], s->slot_words[4], s->slot_words[5], s->slot_words[6], s->slot_words[7], g_lp->flow_w, g_lp->flow_h);
   int big = 0; for (int i = 0; i < 8; i++) if (s->slot_words[i] * 4 > MH_STREAM_SLOT) big = 1;
+#ifdef LPZ_G6
+  if (g6_base) for (int i = 0; i < 8; ++i) if (!s->slot_words[i]) {
+    free(code); free(tables); free(streams);
+    fprintf(f, "G6: stream too large, retrying original XRS lists\n");
+    g6_budget = 0;
+    return lsfg_upload(pid, f, s);
+  }
+#endif
   static uint8_t zero[0x10000];
   int ok = !big &&
            upload(pid, g_va, code, g_lp->code_len, f, "codigo") == 0 &&
@@ -2291,7 +2308,10 @@ static int lsfg_rebuild(pid_t pid, FILE *f, struct mh_state *s) {
         s->slot_words[slot] = lp_build_stream((uint32_t *)(streams + slot * MH_STREAM_SLOT), k, h, 0, s->slot_ov[slot], &ovn, s->slot_cap[slot]); }
       s->slot_words[6 + k] = lp_build_stream((uint32_t *)(streams + (6 + k) * MH_STREAM_SLOT), k, 0, 1, s->slot_ov[6 + k], &ovn, s->slot_cap[6 + k]);
     }
-    ok = upload(pid, g_va + g_lp->off_stream, streams, 8 * MH_STREAM_SLOT, f, "listas") == 0;
+#ifdef LPZ_G6
+    if (g6_base) for (int i = 0; i < 8; ++i) if (!s->slot_words[i]) ok = 0;
+#endif
+    if (ok) ok = upload(pid, g_va + g_lp->off_stream, streams, 8 * MH_STREAM_SLOT, f, "listas") == 0;
     if (ok && s->pipe_kind == 9) lp_dbl_setup(pid, f, s);
     if (ok) pipe_publish(pid, s);
   }
@@ -3440,6 +3460,9 @@ static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
   fprintf(f, "troca de modo -> %s %d%%\n", kind == 10 ? "XRS" : kind == 9 ? "MihawkGen+Guard" : kind ? "LSFG" : "MihawkGen", kind ? LP_PIPES[kind - 1]->flow_pct : 0);
   { uint32_t tr = 0; kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, disp_trip), &tr, 4);
     if (tr) { fprintf(f, "  recusada: a tela do jogo mudou, a frame gen so volta quando o jogo reabrir (0039)\n"); return 0; } }
+#ifdef LPZ_G6
+  g6_detach();
+#endif
   /* The register-write hook keeps its data in stg, which the teardown frees: restore the GOT entry first. */
   passo_set(pid, f, 0, 0, "troca de modo");   /* (RC25d) back on the next turn if the key is on */
   rit_off(pid);
@@ -3457,11 +3480,22 @@ static int pipe_switch(pid_t pid, FILE *f, struct mh_state *s, uint32_t kind) {
   snprintf(g_load_swt, sizeof g_load_swt, "SWITCHING TO %s", ld_engine());
   fprintf(f, "  veu ligado e bolinha de novo (%s)\n", g_load_swt);
   lsv_set(f, kind);   /* (RC21e) */
-  SETF(pipe_kind, kind); SETF(size, g_lsv_area ? LSV_TOTAL : kind_size(kind)); SETF(ex_order, ex_mode(kind)); g_ex4 = ex_mode(kind) == 2;   /* extrapolation: the real frame goes before the predicted one */
+  uint64_t alloc_size = g_lsv_area ? LSV_TOTAL : kind_size(kind);
+#ifdef LPZ_G6
+  alloc_size = g6_alloc(kind, alloc_size);
+#endif
+  SETF(pipe_kind, kind); SETF(size, alloc_size); SETF(ex_order, ex_mode(kind)); g_ex4 = ex_mode(kind) == 2;   /* extrapolation: the real frame goes before the predicted one */
   SETF(after_stop, 0); SETF(rate_mode, 0); SETF(hist, 0u);
   SETF(stage, 0); SETF(req_stop, 0);
   for (i = 0; i < 60; i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s); if (s->stage == 3 || s->stage < 0) break; }
   fprintf(f, "  alocacao: stage=%d rc_alloc=%#x va=%#lx stg=%#lx\n", s->stage, s->rc_alloc, s->va, s->stg);
+#ifdef LPZ_G6
+  if (kind == 10 && alloc_size > kind_size(kind) && (s->stage == -1 || s->stage == -2)) {
+    fprintf(f, "G6: retrying original XRS allocation on switch\n");
+    g6_budget = 0; SETF(size, kind_size(kind)); SETF(stage, 0);
+    for (i = 0; i < 60; i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s); if (s->stage == 3 || s->stage < 0) break; }
+  }
+#endif
   if ((s->stage != 3 || !s->stg) && g_lsv_area && s->stage < 0) {   /* (RC21e) the bigger Lossless area did not fit: the usual size, Guard without vectors */
     g_lsv_block = 1; lsv_set(f, kind); SETF(size, kind_size(kind)); SETF(stage, 0);
     for (i = 0; i < 60; i++) { usleep(100000); kernel_proc_copyout(pid, MH_STATE_ADDR, s, sizeof *s); if (s->stage == 3 || s->stage < 0) break; }
@@ -3662,6 +3696,12 @@ int main(void) {
     fprintf(f, "quadro extra: ligado (relogio %.1f MHz, conta corrente da tela)\n", g_tsc_mhz);
   }
   s.ex_order = ex_mode(s.pipe_kind); g_ex4 = s.ex_order == 2;
+#ifdef LPZ_G6
+  g6_enabled = !access(G6_ENABLE, F_OK);
+  g6_budget = g_network && g_disp0_ok && g6_reserved(pid);
+  s.size = g6_alloc(s.pipe_kind, s.size);
+  fprintf(f, "G6: setting=%d verified budget=%d\n", g6_enabled, g6_budget);
+#endif
   fprintf(f, "extrapolacao: %s\n", s.ex_order == 2 ? "real primeiro, previsto alternando 3o/4o buffer (sem esperar a tela)" : s.ex_order ? "real primeiro, 1 buffer (espera a tela)" : "desligada");
   if (!s.fn_dmsize || !s.fn_alloc || !s.fn_map || !s.fn_munmap || !s.fn_release || !s.fn_submit || !s.fn_setflip || !s.fn_mmap || !s.fn_wait || !g_game[0] || !g_game[1]) {
     fclose(f); notify("LPZ: 60 FPS couldn't start. Restart the game to try again"); return 1;
@@ -3719,6 +3759,17 @@ int main(void) {
 #define SETI(field, val) do { int32_t _v = (val); kernel_proc_copyin(pid, &_v, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, field), 4); } while (0)
   int i;
   for (i = 0; i < 50; i++) { usleep(100000); RD(); if (s.stage == 3 || s.stage < 0) break; }
+#ifdef LPZ_G6
+  if (s.pipe_kind == 10 && s.size > kind_size(10) && (s.stage == -1 || s.stage == -2)) {
+    fprintf(f, "G6: retrying original XRS allocation at startup\n");
+    g6_budget = 0;
+    uint64_t original = kind_size(10);
+    if (!kernel_proc_copyin(pid, &original, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, size), sizeof original)) {
+      SETI(stage, 0);
+      for (i = 0; i < 50; i++) { usleep(100000); RD(); if (s.stage == 3 || s.stage < 0) break; }
+    }
+  }
+#endif
   if (s.stage < 0 && g_lsv_area) {   /* (RC21e) the bigger Lossless area did not fit at the start: the usual size, Guard without vectors */
     uint64_t z = kind_size(s.pipe_kind); int32_t z0 = 0; g_lsv_block = 1; lsv_set(f, s.pipe_kind);
     kernel_proc_copyin(pid, &z, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, size), sizeof s.size); kernel_proc_copyin(pid, &z0, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, stage), sizeof s.stage);
@@ -3801,6 +3852,9 @@ int main(void) {
     for (int t = 0; ; t++) {
       if (!trip_told && g_gone_pid != pid && !g_game_paused) {
         uint32_t tr = 0; kernel_proc_copyout(pid, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, disp_trip), &tr, 4);
+#ifdef LPZ_G6
+        if (tr) g6_detach();
+#endif
         if (tr) { trip_told = 1; fprintf(f, "t=%d a tela do jogo mudou (buffers/HDR-SDR/reset): frame gen parada ate o jogo reabrir\n", t); fflush(f);
           notify("LPZ: 60 FPS paused (display mode changed). Restart the game to turn it back on"); } }
       /* With the game suspended (rest mode) the injector stays quiet: port 7979 closed, no disk writes,
@@ -3817,7 +3871,12 @@ int main(void) {
         /* The console is about to enter rest mode (first notice, ~130 ms before the game freezes): pause our lists
          * on the GPU and wait; on wake (game running and system normal again) resume without restarting the game. */
         if ((q & 1) == 0 && !g_game_paused) { int pw = lpz_power_ok();
-          if (!pw && !rest_held) { rest_held = 1; rest_q = 0; SETI(rest_hold, 1); g_diag.pauses++; fprintf(f, "t=%d o PS5 vai entrar em repouso: frame gen em pausa (sem listas na GPU)\n", t); fflush(f); }
+          if (!pw && !rest_held) {
+#ifdef LPZ_G6
+            g6_set_output(0, 0);
+            g6_resume = 1;
+#endif
+            rest_held = 1; rest_q = 0; SETI(rest_hold, 1); g_diag.pauses++; fprintf(f, "t=%d o PS5 vai entrar em repouso: frame gen em pausa (sem listas na GPU)\n", t); fflush(f); }
           else if (pw && rest_held) { rest_held = 0; SETI(rest_hold, 0); fprintf(f, "t=%d o PS5 acordou: frame gen de volta\n", t); } }
         if (g_pw_off && !pw_told) { pw_told = 1; fprintf(f, "t=%d repouso: sinal do sistema diferente neste console (info=%#llx status=%#llx): aviso de repouso desligado (0073)\n", t, (unsigned long long)g_pw_last[0], (unsigned long long)g_pw_last[1]); }
         if (rest_held) { if (!g_game_paused && game_state(pid) == 1 && !g_self_stop) g_game_paused = 1; if (g_game_paused) break;
@@ -3842,6 +3901,10 @@ int main(void) {
         if (pb[2]) { uint32_t z = 0; kernel_proc_copyin(pid, &z, MH_STATE_ADDR + __builtin_offsetof(struct mh_state, pad_or), 4); }
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         menu_tick(pid, b, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, f);
+#ifdef LPZ_G6
+        if (s.stage == 5 && !s.req_stop && !s.disp_trip && !s.rest_hold && g_gone_pid != pid)
+          g6_tick(pid, f, (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000);
+#endif
         menu_present(pid, f, &s, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
         big_present(pid, f, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);   /* big menu */
         ovl_present(pid, f, (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);   /* Summary/Debug counter */

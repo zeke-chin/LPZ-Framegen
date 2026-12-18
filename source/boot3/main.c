@@ -109,9 +109,10 @@ static int write_code1(pid_t pid, intptr_t addr, const void *buf, size_t len) {
   kernel_mprotect(pid, pg, n, old);
   return rc;
 }
-static const uint32_t POOL_RVAS[10] = {0xc7a3e1u, 0xc7a627u, 0x148f3b7u, 0x64a230eu, 0x67a2cf2u,
-                                       0x8480de4u, 0x84811d7u, 0x85443a4u, 0x8b032ecu, 0x8b03968u};
-static const uint64_t POOL_STOCK = 0x185c00000ULL;
+#include "../shared/pool_constants.h"
+#ifdef LPZ_G6
+#include "../g6/budget.h"
+#endif
 /* ---- 1440p NATIVO (porte do fork do thegl0w, commits bac1bdd, 64df9e6, ee4afc5, 928b7ba). DESLIGADO por padrao:
  * "saida=1440" no config liga; "nativo=0" deixa so a swapchain 1440p (tela 4K). Tudo com o jogo congelado, logo depois do
  * gancho do 3o buffer, antes do ApplySettings. Cada byte e conferido antes; escrita que falhar e desfeita.
@@ -454,7 +455,15 @@ static int try_patch(pid_t pid) {
       notify_fail("LPZ: 60 FPS couldn't start. Restart the game to try again"); return -9; }
     g_cave_va = ehb + EH_CAVE3_OFF; }
   _Static_assert(sizeof CAVE_CODE <= EH_CAVE3_MAX, "rotina do 3o buffer grande demais");
+#ifdef LPZ_G6
+  _Static_assert(POOL_CUT == G6_POOL_BYTES, "four-buffer build required");
+  int output = read_cfg("saida", 0);
+  int subs = output == 0 && xrs_cfg() && read_cfg("network", 1) && g6_requested(pid);
+  const uint64_t POOL_NEW = POOL_STOCK - POOL_CUT - (subs ? G6_EXTRA_BYTES : 0);
+  fprintf(g_log, "G6: reserve %u MiB (explicit 4K only)\n", subs ? (unsigned)(G6_EXTRA_BYTES >> 20) : 0);
+#else
   const uint64_t POOL_NEW = POOL_STOCK - POOL_CUT;
+#endif
   for (int i = 0; i < 10; i++) {
     uint64_t v = 0; kernel_proc_copyout(pid, BASE + POOL_RVAS[i], &v, 8);
     if (v != POOL_STOCK) { fprintf(g_log, "pool: local %d diferente (%#lx)\n", i, v); return -7; }

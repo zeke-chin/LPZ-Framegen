@@ -14,7 +14,11 @@
 enum { B_SEC, B_CRUMB, B_ENG, B_LAT, B_ADV, B_RES, B_DYN, B_SHARP, B_OUT, B_FOV, B_MBLUR,   /* (RC9) dead rows removed: B_MODE B_UPS B_SOLID B_CAMP B_STAT B_LANG B_FGON */
        B_SMOOTH, B_PACE, B_CUT, B_FLX, B_DET, B_FLX2, B_EDGE, B_SOFT, B_SOL, B_ALAG,
        B_FPS, B_OVPOS, B_PRESET, B_PAUSE, B_SHORT, B_REPORT, B_ID, B_SHARE, B_USE, B_VER,
-       B_MAP60, B_VIG, B_GFX, B_WEATHER, B_HDR, B_T_PROTA, B_T_MIX, B_T_BORDA, B_T_B2, B_T_ICON, B_T_SOMBRA2, B_T_COMBO, B_T_VEIC, B_T_RAMPA, B_T_CHUD, B_LEVE, B_LONGE, B_CAMADA, B_T_LSGH, B_SYNC, B_SHORTM, B_LOADS, B_T_LIXO, B_CARGA, B_BVH, B_LOD, B_REFL, B_RTSH, B_NIDS };   /* 60 fps map + game options */
+       B_MAP60, B_VIG, B_GFX, B_WEATHER, B_HDR, B_T_PROTA, B_T_MIX, B_T_BORDA, B_T_B2, B_T_ICON, B_T_SOMBRA2, B_T_COMBO, B_T_VEIC, B_T_RAMPA, B_T_CHUD, B_LEVE, B_LONGE, B_CAMADA, B_T_LSGH, B_SYNC, B_SHORTM, B_LOADS, B_T_LIXO, B_CARGA, B_BVH, B_LOD, B_REFL, B_RTSH,
+#ifdef LPZ_G6
+       B_G6,
+#endif
+       B_NIDS };   /* 60 fps map + game options */
 struct brow { char kind; const char *label; uint8_t id; };
 #define BS(l) {V13_SEC, l, B_SEC}
 #define BR(l, i) {V13_ROW, l, i}
@@ -32,8 +36,24 @@ static const struct brow BG_ADV[] = {BS("IN-GAME"), BR("Field of view", B_FOV), 
 /* (RC21c) "Game load" tab (preview rc21b approved): game-start patches that lighten the game (boot3, shared/gfx_extra.h) */
 static const struct brow BG_LOAD[] = {BS("RAY TRACING \xC2\xB7 APPLIES AFTER A GAME RESTART"), BR("Lighter ray tracing", B_BVH), BR("Lighter reflections", B_REFL), BR("Lighter RT shadows", B_RTSH),
   BS("GRAPHICS"), BR("Lighter graphics", B_GFX), BR("Draw distance", B_LOD)};
+#ifdef LPZ_G6
+#include "../g6/layout.h"
+static int g6_enabled;
+static void g6_toggle(void) {
+  if (g6_enabled) {
+    if (!remove(G6_ENABLE) || access(G6_ENABLE, F_OK)) g6_enabled = 0;
+  } else {
+    FILE *fp = fopen(G6_ENABLE, "w");
+    if (fp) { fclose(fp); g6_enabled = 1; }
+  }
+}
+#endif
 static const struct brow BG_INTF[] = {BS("PERFORMANCE OVERLAY"), BR("Overlay", B_FPS), BR("Position", B_OVPOS), BR("XRS loading screen", B_LOADS), BS("MENU"),
-  BR("Pause game", B_PAUSE), BR("Menu shortcut", B_SHORT), BR("Short menu", B_SHORTM)};
+  BR("Pause game", B_PAUSE), BR("Menu shortcut", B_SHORT), BR("Short menu", B_SHORTM)
+#ifdef LPZ_G6
+  , BR("G6 subtitles", B_G6)
+#endif
+};
 static const struct brow BG_SUP[] = {BS("SETTINGS CODE"), BR("Your code", B_SHARE), BR("Use a code", B_USE), BS("ABOUT"), BR("Your ID", B_ID), BR("Version", B_VER)};
 /* (RC9) TEST tab (test builds only, removed in the final): every image option that only existed in tune.txt, live, with the effective state */
 static int g_short_menu;   /* (RC17) "Short menu" (config menu_curto): 0 = the shortcut opens this menu, 1 = the short menu as before */
@@ -377,6 +397,9 @@ static void big_value(int id, const char **val, const char **extra, int *dim) {
   case B_WEATHER: *val = g_weather ? "On" : "Off"; *extra = g_weather != g_weather_boot ? "restart" : 0; break;
   case B_PRESET: *val = g_set.modo == 8 ? big_preset_name() : HDR_LIM ? "Recommended (HDR)" : PRESETS[g_set.preset].name; break;
   case B_PAUSE: *val = g_bpause ? "On" : "Off"; break;
+#ifdef LPZ_G6
+  case B_G6: *val = g6_enabled ? "On" : "Off"; break;
+#endif
   case B_SHORTM: *val = g_short_menu ? "On" : "Off"; break;
   case B_LOADS: *val = g_carreg ? "On" : "Off"; break;
   case B_CARGA: *val = g_carga ? "On" : "Off"; break;
@@ -445,6 +468,9 @@ static void big_help(int id, const char **t, const char **l) {
     else { l[0] = "Type a code someone shared"; l[1] = "to copy their settings."; l[2] = "X starts typing."; } break;
   case B_PAUSE: *t = "Pause game"; l[0] = "Pauses the game while this menu"; l[1] = "is open, when the game allows it."; break;
   case B_SHORT: *t = "Menu shortcut"; l[0] = "Buttons that open the LPZ menu."; break;
+#ifdef LPZ_G6
+  case B_G6: *t = "G6 subtitles"; l[0] = "XRS and 4K output only."; l[1] = "Restart after enabling"; l[2] = "to reserve memory."; l[3] = "Off hides subtitles now."; break;
+#endif
   case B_SHORTM: *t = "Short menu"; l[0] = "Off: the shortcut opens"; l[1] = "this menu."; l[2] = "On: the shortcut opens the"; l[3] = "short menu again."; break;
   case B_T_LIXO: *t = "Cutscenes at 60"; l[0] = "On: cutscenes also run"; l[1] = "at 60 FPS."; l[2] = "Off: cutscenes stay at 30,"; l[3] = "like before."; break;
   case B_LOADS: *t = "XRS loading screen"; l[0] = "Off: no loading indicator"; l[1] = "when XRS starts or switches."; l[2] = "60 FPS still begins when"; l[3] = "XRS is ready (a few seconds)."; break;
@@ -461,6 +487,9 @@ static void big_help(int id, const char **t, const char **l) {
 }
 static int big_bool(int id) {   /* (RC17) on/off rows: drawn as the OFF|ON switch, X toggles; the rest keep the arrows */
   int t = btk_find(id); if (t >= 0) return BTK[t].n == 2 && !strcmp(BTK[t].nm[0], "Off") && !strcmp(BTK[t].nm[1], "On");
+#ifdef LPZ_G6
+  if (id == B_G6) return 1;
+#endif
   return id == B_HDR || id == B_SYNC || id == B_DYN || id == B_MBLUR || id == B_MAP60 || id == B_VIG || id == B_GFX || id == B_BVH || id == B_REFL || id == B_RTSH || id == B_WEATHER || id == B_PAUSE || id == B_SHORTM || id == B_LOADS || id == B_CARGA;
 }
 static void big_build(void) {
@@ -571,6 +600,9 @@ static int big_change(int id, int d, uint32_t pressed) {
       if (pn < 0) { g_bcust = 1; g_btab = 1; big_focus_first(); snprintf(g_msg, sizeof g_msg, "  Custom: set each option here"); return 0; }   /* Custom opens Advanced, values kept */
       float p0 = g_bmid_ok && pn == preset_next() ? big_proj(B_PRESET) : -1; big_preset_set(pn); if (p0 > 0) g_bmid_ms = p0; } return 1;
   case B_PAUSE: g_bpause = !g_bpause; return 0;
+#ifdef LPZ_G6
+  case B_G6: g6_toggle(); return 0;
+#endif
   case B_SHORTM: g_short_menu = !g_short_menu; return 0;
   case B_LOADS: g_carreg = !g_carreg; return 0;
   case B_SHORT: menu_change(1, AV_CMENU, d > 0 ? BT_RIGHT : BT_LEFT); return 1;

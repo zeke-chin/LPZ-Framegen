@@ -202,6 +202,9 @@ static void self_update(void) {
   logf2("build nova: enviada, este launcher sai"); _exit(0);
 }
 int main(void) {
+#ifdef LPZ_G6
+  g6_enabled = !access(G6_ENABLE, F_OK);
+#endif
   mkdir("/data/lpz", 0777);
   /* (0002) antes de abrir o log: o auto.txt e do launcher que ja esta rodando */
   if (another_launcher()) { notify("LPZ is already running. To load another version, restart the PS5"); return 1; }

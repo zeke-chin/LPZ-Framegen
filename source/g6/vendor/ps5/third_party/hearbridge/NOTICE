@@ -1,0 +1,18 @@
+third_party/hearbridge: system audio capture through libSceAvcap2
+
+Licensed under GPL-3.0-or-later (see LICENSE in this directory); used here under GPL-3.0 as part of gta6-subs-ps5.
+
+  HearBridge-PS5
+  Copyright (c) 2026 X-F1REBALL-X
+  https://github.com/X-F1REBALL-X/HearBridge-PS5
+
+  SoundBridge-PS5 (which carries the HearBridge code)
+  https://github.com/Xnos666/SoundBridge-PS5
+
+Taken from the GameSub audio probe in weio147/ps5-gta6-subtitles (probe/src), which adapted it from SoundBridge-PS5:
+  creds.c, creds.h      unchanged
+  avcap2.c, avcap2.h    avcap2_probe.c/.h renamed; code unchanged (NIDs, the OpenAudio parameter block, the
+                        16-byte read meta, the auth-mode fallbacks; the read loop is the caller's)
+  log.h                 new: maps log_line() to the payload's log
+  check_imports.sh, imports-allow.txt   unchanged (HearBridge 1.0.2 import list)
+Upstream commits: UPSTREAM.txt.

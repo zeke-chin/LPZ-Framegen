@@ -179,6 +179,17 @@ static void lp_image_desc(uint32_t *d, int ref, int k) {
          }
          tdesc(d, lp_img_addr(ref), im->w, im->h, ly ? ly : 1, fmt, im->sw); }
 }
+static void lp_sample_desc(uint32_t *d, const struct lp_pass *p, int ref, int k) {
+#ifdef LPZ_G6
+  if (g6_base && p->mode != 4 && (ref == -1 || ref == -2)) {
+    tdesc(d, g6_history(ref == -1 ? 1 - k : k), g_out_w, g_out_h, 1, g_disp_fmt, 27);
+    return;
+  }
+#else
+  (void)p;
+#endif
+  lp_image_desc(d, ref, k);
+}
 /* RADV layout: U (uniform) 16 B, P (sampler) 16 B, B (storage buffer) 16 B, T (sampled image) 64 B,
  * I (storage image) 32 B; images aligned to 32 B */
 /* RADV order (radv_descriptor_set.c): two passes; the first takes the bindings with the "first" alignment
@@ -199,7 +210,7 @@ static void lp_build_table(uint32_t *t, const struct lp_pass *p, int k) {
         for (int j = 0; j < 8; j++) d[j] = 0;
         s[0] = clamp | (clamp << 3) | (clamp << 6); s[1] = 0x00fff000u; s[2] = 0x09500000u; s[3] = ref == 1 ? (2u << 30) : 0u;
         at += 48;
-      } else if (ty == 'T') { lp_image_desc(d, ref, k); for (int j = 8; j < 12; j++) d[j] = 0; at += 48; }
+      } else if (ty == 'T') { lp_sample_desc(d, p, ref, k); for (int j = 8; j < 12; j++) d[j] = 0; at += 48; }
       else { lp_image_desc(d, ref, k); at += 32; }
     }
     return;
@@ -224,7 +235,7 @@ static void lp_build_table(uint32_t *t, const struct lp_pass *p, int k) {
       d[1] = 0x00fff000u; d[2] = 0x09500000u;
       d[3] = ref == 1 ? (2u << 30) : 0u;                /* BORDER_COLOR_TYPE: 0 transparent black, 2 white */
       at += 16;
-    } else if (ty == 'T') { lp_image_desc(d, ref, k); for (int j = 8; j < 16; j++) d[j] = 0; at += 64; }
+    } else if (ty == 'T') { lp_sample_desc(d, p, ref, k); for (int j = 8; j < 16; j++) d[j] = 0; at += 64; }
     else if (ty == 'S') {                               /* combined image + sampler (MihawkGen): T# at +0, linear/clamp S# at +0x50 */
       lp_image_desc(d, ref, k); for (int j = 8; j < 20; j++) d[j] = 0;
       d[20] = 0x92u; d[21] = 0x00fff000u; d[22] = 0x09500000u; d[23] = 0; at += 0x60;
@@ -366,6 +377,13 @@ static uint32_t lp_build_stream(uint32_t *w, int k, int h, int solo, uint32_t *o
     if (npush == 3 && *ovn < 3) ov[(*ovn)++] = (uint32_t)(g_push_at - w);
   }
   if (!solo && (g_ml & ML_RBAR) && g_lp == &EXB) at = barrier(at, mk, val++);   /* (RC25) */
+#ifdef LPZ_G6
+  if (g6_base) {
+    if ((size_t)(at - w) + 320 > MH_STREAM_SLOT / 4) return 0;
+    at = g6_draw(at, solo ? G6_REAL : G6_PREDICTED, k,
+                 solo ? g_game[k] : k ? g_gen2 : g_gen, 0, mk, val);
+  }
+#endif
   if (!solo) at = gpu_ts(at, mk + 0x210);              /* time: end of our list */
   if (g_lp->scr_wave && !solo) {                       /* LOAD_SH_REG: restore the game's value */
     at[0] = 0xc0035f00u; at[1] = (uint32_t)save; at[2] = (uint32_t)(save >> 32); at[3] = (0xb860u - 0xb000u) >> 2; at[4] = 1; at += 5;
@@ -612,6 +630,13 @@ static uint32_t lp_build_mid(uint32_t *w, int k) {
   }
   if (cx) { at = gpu_ts(at, g_va + g_lp->off_ui + LSL_MARK * 4); cx[4] = (uint32_t)(at - cx) - 5; cx = 0; }   /* (RC24b) */
   if (g_lp == &EXL && g_lp->scr_wave) { at[0] = 0xc0035f00u; at[1] = (uint32_t)scr_save; at[2] = (uint32_t)(scr_save >> 32); at[3] = (0xb860u - 0xb000u) >> 2; at[4] = 1; at += 5; }
+#ifdef LPZ_G6
+  if (g6_base && n) {
+    if ((size_t)(at - w) + 144 > MH_DBL_SLOT / 4) return 0;
+    at = g6_draw(at, G6_MID, 1 - k, k ? g_gen : g_gen2, g_va + g_lp->off_ui, mk, val);
+    val += 2;
+  }
+#endif
   at = barrier(at, mk, val++);                          /* end of the mid list: cost = word 412 - word 402 */
   at = gpu_ts(at, g_va + g_lp->off_ui + 412 * 4);   /* 64-bit: words 412-413 */
   at = barrier(at, mk, val++);

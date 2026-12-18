@@ -1,5 +1,7 @@
 # LPZ Framegen
 
+> **G6 subtitle fork** · [中文构建、配置与验证说明](G6_SUBTITLES.md). Experimental local builds for native 4K XRS. The upstream releases linked below do not include subtitles.
+
 Frame generation injected into a PS5 game on a jailbroken **base PS5**: the game runs at a locked 30 FPS and LPZ Framegen inserts a generated frame between every two real ones, so the TV gets **60 frames per second**. Research code.
 
 ![30 FPS vs 60 FPS on foot, slowed down 4x](assets/compare_onfoot.gif)
