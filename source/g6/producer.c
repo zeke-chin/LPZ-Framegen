@@ -6,6 +6,15 @@
 #include "ovl_layer.h"
 #include "hdr_lut.h"
 
+/* hdr_lut with the configured subtitle white (CONFIG tail). The server resyncs after a change. */
+static const ovl_lut *hdr_table(void) {
+    static ovl_lut lut;
+    static int ready;
+    if (!ready) { lut = hdr_lut; ready = 1; }
+    ovl_lut_white(&lut, net_hdr_white());
+    return &lut;
+}
+
 static unsigned id, version;
 static g6_picture pic;
 static ovl_swizzle sw;
@@ -95,7 +104,7 @@ uint16_t overlay_poll(uint64_t t, uint8_t *hdr) {
         pic.reuse = last_id == id && p->lyrics.base_set == last_set ? last_set : 0;
         pic.animated = p->lyrics.duration_ms || p->eq.running;
         n = p->tile && (p->width != 3840 || p->height != 2160) ? -1 :
-            ovl_pack_layer(p, &sw, *hdr ? &hdr_lut : NULL, 0, G6_CAPACITY, pic.jobs,
+            ovl_pack_layer(p, &sw, *hdr ? hdr_table() : NULL, 0, G6_CAPACITY, pic.jobs,
                            pic.reuse ? NULL : pic.pixels);
         pic.scaled = n >= 0 && p->lyrics.ease == G6_EASE_SIDE;
         if (n >= 0) {
@@ -124,7 +133,7 @@ uint16_t overlay_poll(uint64_t t, uint8_t *hdr) {
             version = v;
             fresh = 0;
             n = p->tile && (p->width != 3840 || p->height != 2160) ? -1 :
-                ovl_pack_layer(p, &sw, *hdr ? &hdr_lut : NULL, 0, G6_CAPACITY, jobs, pic.pixels);
+                ovl_pack_layer(p, &sw, *hdr ? hdr_table() : NULL, 0, G6_CAPACITY, jobs, pic.pixels);
         }
     }
     net_layer_unlock();

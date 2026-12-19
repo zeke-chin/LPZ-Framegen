@@ -25,6 +25,8 @@
 #define OVL_GRID_W 30u                                /* the 3840 x 2176 display buffer */
 #define OVL_GRID_H 17u
 #define OVL_PAPER_WHITE 203u                          /* cd/m2, ITU-R BT.2408 reference white */
+#define OVL_HDR_MIN_WHITE 80u                         /* configurable subtitle white, cd/m2 */
+#define OVL_HDR_MAX_WHITE 1000u                       /* the PQ table spans 0..this; whiter settings clamp */
 
 /* One record per non-transparent tile. All offsets are bytes, relative to the start of the respective buffer. */
 #define OVL_EQ_EMPTY (1u << 31)
@@ -78,7 +80,8 @@ static inline void ovl_tile_sdr(const ovl_swizzle *s, const uint32_t *lin, uint3
 /* ---- HDR ---- */
 typedef struct {
     float srgb_lin[256];
-    uint16_t pq[4096]; /* index round(sqrt(L) * 4095), L linear BT.2020 relative to paper white */
+    uint16_t pq[4096]; /* index round(sqrt(L) * 4095), L linear BT.2020 relative to OVL_HDR_MAX_WHITE */
+    float gain;        /* subtitle white / OVL_HDR_MAX_WHITE: changes brightness at run time without pow() */
 } ovl_lut;
 
 static inline double ovl_pq_encode(double nits)
@@ -90,6 +93,13 @@ static inline double ovl_pq_encode(double nits)
     return pow((c1 + c2 * yp) / (1.0 + c3 * yp), m2);
 }
 
+static inline void ovl_lut_white(ovl_lut *l, uint32_t paper_white)
+{
+    if (paper_white < OVL_HDR_MIN_WHITE) paper_white = OVL_HDR_MIN_WHITE;
+    if (paper_white > OVL_HDR_MAX_WHITE) paper_white = OVL_HDR_MAX_WHITE;
+    l->gain = (float)paper_white / (float)OVL_HDR_MAX_WHITE;
+}
+
 static inline void ovl_lut_build(ovl_lut *l, uint32_t paper_white)
 {
     for (int c = 0; c < 256; c++) {
@@ -98,8 +108,9 @@ static inline void ovl_lut_build(ovl_lut *l, uint32_t paper_white)
     }
     for (int i = 0; i < 4096; i++) {
         const double s = i / 4095.0;
-        l->pq[i] = (uint16_t)floor(ovl_pq_encode(s * s * (double)paper_white) * 1023.0 + 0.5);
+        l->pq[i] = (uint16_t)floor(ovl_pq_encode(s * s * (double)OVL_HDR_MAX_WHITE) * 1023.0 + 0.5);
     }
+    ovl_lut_white(l, paper_white);
 }
 
 /* one premultiplied RGBA8 texel -> the packed PQ texel (premultiplied) and its alpha (subs_color.cpp pack_hdr with
@@ -121,7 +132,8 @@ static inline uint32_t ovl_pack_hdr(const ovl_lut *l, uint32_t px, uint8_t *a8)
                         0.0163914f * lin[0] + 0.0880133f * lin[1] + 0.8955953f * lin[2]};
     uint32_t pq[3];
     for (int k = 0; k < 3; k++) {
-        const float v = m[k] <= 0.f ? 0.f : m[k] >= 1.f ? 1.f : m[k];
+        const float g = (m[k] >= 1.f ? 1.f : m[k]) * l->gain;
+        const float v = g <= 0.f ? 0.f : g >= 1.f ? 1.f : g;
         const int i = (int)(sqrtf(v) * 4095.f + 0.5f);
         pq[k] = ((uint32_t)l->pq[i > 4095 ? 4095 : i] * a + 127u) / 255u;
     }

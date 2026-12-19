@@ -19,6 +19,8 @@
 #include <unistd.h>
 
 volatile g6_config g_cfg = {1, 1, 1, 0, 100, 250, 0};
+static volatile uint16_t g_hdr_white;   /* CONFIG tail; 0 = built-in white */
+unsigned net_hdr_white(void) { return g_hdr_white ? g_hdr_white : 203u; }   /* OVL_PAPER_WHITE */
 layer_store g_layer;
 
 static net_opts g_opts;
@@ -260,6 +262,12 @@ static void on_frame(const g6_frame *f, const uint8_t *body) {
             pthread_mutex_lock(&g_tx);
             g_cfg = c;
             pthread_mutex_unlock(&g_tx);
+            if (f->length >= sizeof c + sizeof(g6_config_ext)) {
+                g6_config_ext e;
+                memcpy(&e, body + sizeof c, sizeof e);
+                if (e.hdr_white_nits != g_hdr_white) lg("config: HDR subtitle white %u nits", e.hdr_white_nits);
+                g_hdr_white = e.hdr_white_nits;
+            }
             lg("config: radio %u/%u ms nearby %u waves %u/%u ms audio %u", c.radio, c.radio_period_ms, c.nearby,
                c.waves, c.waves_period_ms, c.audio);
         }

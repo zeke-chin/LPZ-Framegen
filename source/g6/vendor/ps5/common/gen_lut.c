@@ -9,6 +9,6 @@ int main(void) {
     for (int i = 0; i < 256; i++) printf("%af,%c", (double)lut.srgb_lin[i], (i & 7) == 7 ? '\n' : ' ');
     puts("}, {");
     for (int i = 0; i < 4096; i++) printf("%u,%c", (unsigned)lut.pq[i], (i & 15) == 15 ? '\n' : ' ');
-    puts("}};");
+    printf("}, %af};\n", (double)lut.gain);
     return fflush(stdout) || ferror(stdout);
 }

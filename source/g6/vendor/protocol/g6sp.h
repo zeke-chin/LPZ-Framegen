@@ -51,6 +51,12 @@ typedef struct {
     uint32_t flags;
 } g6_config;
 
+/* Optional tail of CONFIG. Older reports copy only g6_config and ignore it. 0 keeps the built-in 203 nit white. */
+typedef struct {
+    uint16_t hdr_white_nits;   /* subtitle white in HDR10, cd/m2 */
+    uint16_t reserved;
+} g6_config_ext;
+
 typedef struct { uint64_t t0, t1; } g6_ping;
 
 typedef struct {
@@ -144,6 +150,7 @@ _Static_assert(sizeof(g6_frame) == 24, "g6_frame");
 _Static_assert(sizeof(g6_hello) == 64, "g6_hello");
 _Static_assert(sizeof(g6_display) == 12, "g6_display");
 _Static_assert(sizeof(g6_config) == 12, "g6_config");
+_Static_assert(sizeof(g6_config_ext) == 4, "g6_config_ext");
 _Static_assert(sizeof(g6_ping) == 16, "g6_ping");
 _Static_assert(sizeof(g6_radio_hdr) == 12, "g6_radio_hdr");
 _Static_assert(sizeof(g6_radio_item) == 32, "g6_radio_item");

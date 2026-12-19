@@ -17,6 +17,8 @@ typedef struct {
 
 /* what the server asked for (CONFIG); defaults until it says otherwise */
 extern volatile g6_config g_cfg;
+/* Subtitle white for HDR10 packing, cd/m2 (CONFIG tail, else OVL_PAPER_WHITE). */
+unsigned net_hdr_white(void);
 extern layer_store g_layer;   /* guarded by net_layer_lock / unlock */
 
 /* reads "a.b.c.d" or "a.b.c.d:port" (IPv4 only, no host names) from the first non-comment line; 0 = ok */
